@@ -1,4 +1,14 @@
 <!-- Each release: a "Jetlink vX.Y.Z" heading underlined with =, newest first. A release that changes the fork contract ends with a **Forks** group (docs/publishing.md). -->
+Jetlink v0.10.5
+===============
+BluePilot's fork of zoompilot/jetlink, at zoompilot's v0.10.4 plus one commit (tinygrad's QCOM warp memory).
+
+**Jetson & Linux PC**
+* **Installs and updates come from BluePilotDev/jetlink.** An install made with zoompilot's installer moves over with `curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/main/install.sh | bash -s -- --update --ref latest`. After that, `jetlink update` and the web page's update check follow this fork's releases.
+
+**Mac, iPhone & Android**
+* Unchanged from zoompilot's v0.10.4. This release's Mac app is unsigned and its Android app has a debug key; use zoompilot's.
+
 Jetlink v0.10.4
 ===============
 **Mac**
