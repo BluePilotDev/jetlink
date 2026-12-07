@@ -14,7 +14,7 @@ Set up offroad. Keep the comma and PC online, and the PC powered and awake.
 Open a terminal on the PC and run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/main/install.sh | bash
 ```
 
 Allow 10–30 minutes. Choose whether Jetlink should start with the PC.

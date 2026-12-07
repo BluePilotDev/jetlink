@@ -37,7 +37,7 @@ Updating from 0.6.0 or earlier replaces the Docker server and keeps your models.
 Rolling back to 0.6.0 restores Docker. To update again from 0.6.0, use:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash -s -- --update --ref latest
+curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/main/install.sh | bash -s -- --update --ref latest
 ```
 
 For a source install, run `git pull`, then rebuild and install using the

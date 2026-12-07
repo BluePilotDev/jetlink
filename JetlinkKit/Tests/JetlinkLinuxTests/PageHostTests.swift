@@ -244,7 +244,7 @@
       let newer = Installed(commands: FakeCommands { $0.suffix(2) == ["update", "--check"] ? (0, "v0.7.4\n") : (0, "") })
       let reply = try newer.host.perform(.checkUpdate, seconds: nil)
       #expect(reply["latest"] as? String == "v0.7.4" && reply["current"] as? String == "v0.7.2" && reply["newer"] as? Bool == true)
-      #expect(reply["url"] as? String == "https://github.com/zoompilot/jetlink/releases/tag/v0.7.4")
+      #expect(reply["url"] as? String == "https://github.com/BluePilotDev/jetlink/releases/tag/v0.7.4")
       let offline = Installed(commands: FakeCommands { _ in (1, "Could not look up the newest release.\n") })
       #expect(throws: PageSystemError.self) { try offline.host.perform(.checkUpdate, seconds: nil) }
     }

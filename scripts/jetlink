@@ -15,7 +15,9 @@ UNIT_FILE=/etc/systemd/system/$UNIT.service
 # the server does not suspend while anyone holds a shared lock on this; it
 # makes the file, readable by all, when it starts
 AWAKE_LOCK="${JETLINK_TEST_AWAKE_LOCK:-/run/jetlink-awake.lock}"
-INSTALLER_URL_BASE="https://raw.githubusercontent.com/zoompilot/jetlink"
+# BluePilot's fork: updates come from BluePilotDev/jetlink, as in install.sh
+GITHUB_REPO=BluePilotDev/jetlink
+INSTALLER_URL_BASE="https://raw.githubusercontent.com/$GITHUB_REPO"
 # the last release that ran the server in Docker
 DOCKER_LAST=v0.6.0
 
@@ -262,7 +264,7 @@ read_secret() {
 # finds it: GitHub's latest release, else the highest vX.Y.Z tag.
 latest_release() {
   local json re='"tag_name"[[:space:]]*:[[:space:]]*"(v[0-9]+\.[0-9]+\.[0-9]+)"'
-  json="$(curl -fsSL --max-time 20 https://api.github.com/repos/zoompilot/jetlink/releases/latest 2>/dev/null || true)"
+  json="$(curl -fsSL --max-time 20 "https://api.github.com/repos/$GITHUB_REPO/releases/latest" 2>/dev/null || true)"
   if [[ $json =~ $re ]]; then
     echo "${BASH_REMATCH[1]}"
     return 0

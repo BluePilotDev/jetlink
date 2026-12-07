@@ -331,8 +331,8 @@ jobs:
   linux-server:
     name: Linux server (${{ matrix.flavor }})
     needs: changes
-    # a fork's main has no edge prerelease to fill
-    if: needs.changes.outputs.server == 'true' && (github.ref_type == 'tag' || github.repository == 'zoompilot/jetlink')
+    # a fork's main has no edge prerelease to fill; BluePilotDev's does
+    if: needs.changes.outputs.server == 'true' && (github.ref_type == 'tag' || github.repository == 'zoompilot/jetlink' || github.repository == 'BluePilotDev/jetlink')
     strategy:
       fail-fast: false
       matrix:
@@ -414,7 +414,7 @@ jobs:
   edge:
     name: Edge prerelease
     needs: linux-server
-    if: github.ref == 'refs/heads/main' && github.repository == 'zoompilot/jetlink'
+    if: github.ref == 'refs/heads/main' && (github.repository == 'zoompilot/jetlink' || github.repository == 'BluePilotDev/jetlink')
     runs-on: ubuntu-24.04
     steps:
       - name: Download the Linux server
@@ -448,6 +448,12 @@ jobs:
             # the tag follows main
             gh api --method PATCH "repos/$GH_REPO/git/refs/tags/edge" -f sha="$GITHUB_SHA" -F force=true >/dev/null
             gh release edit edge --prerelease --notes "$NOTES"
+          elif gh api "repos/$GH_REPO/git/refs/tags/edge" >/dev/null 2>&1; then
+            # a fork has the tag, copied from its parent, but not the release:
+            # move the tag to main first, or the release would name the
+            # parent's commit (create ignores --target for a tag that exists)
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/edge" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release create edge --prerelease --title "Edge" --notes "$NOTES"
           else
             gh release create edge --prerelease --title "Edge" --notes "$NOTES" --target "$GITHUB_SHA"
           fi
@@ -543,7 +549,7 @@ jobs:
             printf 'iPhone and iPad:\n\n[![Available on TestFlight](https://zoompilot.ai/jetlink/assets/testflight-badge.svg)](https://testflight.apple.com/join/DAsYk5sP)\n\n'
             printf 'Android 12 or later: [%s](https://github.com/%s/releases/download/%s/%s) ([how to install](https://github.com/%s/blob/%s/docs/android-app.md#install))\n\n' "$APK" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$APK" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
             printf 'Jetson or Linux PC:\n\n'
-            printf '```bash\ncurl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash\n```\n\n'
+            printf '```bash\ncurl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | bash\n```\n\n' "$GITHUB_REPOSITORY"
             printf 'It picks the server build: `jetlink-server-%s-linux-aarch64` for a Jetson, `-linux-x86_64` for a PC.\n\n' "$VERSION"
             if [ "${MAC%.zip}" != "$MAC" ]; then
               printf '## Mac app is unsigned\n\n'

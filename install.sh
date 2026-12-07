@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Jetlink installer, for an NVIDIA Jetson or a Linux PC with an NVIDIA GPU.
 #
-#   curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/main/install.sh | bash
+#
+# BluePilot's fork of zoompilot/jetlink: it installs and updates from
+# BluePilotDev/jetlink's releases (GITHUB_REPO below), not zoompilot's.
 #
 # It checks the computer, asks a few questions, installs NVIDIA's TensorRT if
 # it is missing, gets the Jetlink server, and starts it at boot. Running it
@@ -28,10 +31,13 @@
 # part way through runs nothing, and nothing reading stdin can eat the script.
 set -Eeuo pipefail
 
-REPO_URL="${JETLINK_REPO_URL:-https://github.com/zoompilot/jetlink.git}"
-RAW_URL=https://raw.githubusercontent.com/zoompilot/jetlink
-API_URL=https://api.github.com/repos/zoompilot/jetlink
-RELEASES_URL=https://github.com/zoompilot/jetlink/releases/download
+# The repository installs and updates come from: its source, its releases'
+# server tarballs, and the newest release. scripts/jetlink names the same one.
+GITHUB_REPO=BluePilotDev/jetlink
+REPO_URL="${JETLINK_REPO_URL:-https://github.com/$GITHUB_REPO.git}"
+RAW_URL=https://raw.githubusercontent.com/$GITHUB_REPO
+API_URL=https://api.github.com/repos/$GITHUB_REPO
+RELEASES_URL=https://github.com/$GITHUB_REPO/releases/download
 ETC_DIR=/etc/jetlink
 CONF="$ETC_DIR/install.conf"
 ENV_FILE="$ETC_DIR/server.env"
@@ -1465,12 +1471,27 @@ prepare_source() {
     return 0
   fi
   if [ -d "$SOURCE_DIR/.git" ]; then
+    move_from_zoompilot
     step "Getting Jetlink ($RESOLVED)" as_root sh -c "git -C '$SOURCE_DIR' fetch --depth 1 origin '$RESOLVED' && git -C '$SOURCE_DIR' reset --hard FETCH_HEAD"
   else
     step "Getting Jetlink ($RESOLVED)" as_root sh -c "rm -rf '$SOURCE_DIR' && mkdir -p '$SRC_ROOT' && git clone --depth 1 --branch '$RESOLVED' '$REPO_URL' '$SOURCE_DIR'"
   fi
   COMMIT="$(as_root git -C "$SOURCE_DIR" rev-parse --short HEAD)"
   hand_over
+}
+
+# BluePilot's fork: a source cloned from zoompilot's repository follows this
+# installer's REPO_URL from its first update here on. Any other origin (a
+# mirror, a test's) is left as it is.
+move_from_zoompilot() {
+  local origin
+  origin="$(as_root git -C "$SOURCE_DIR" remote get-url origin 2>/dev/null || true)"
+  case "$origin" in
+    https://github.com/zoompilot/jetlink | https://github.com/zoompilot/jetlink.git)
+      printf '\n==> origin %s becomes %s\n' "$origin" "$REPO_URL" >>"$LOG"
+      as_root git -C "$SOURCE_DIR" remote set-url origin "$REPO_URL" >>"$LOG" 2>&1
+      ;;
+  esac
 }
 
 # A release that ran the server in Docker (the launcher is the sign) is

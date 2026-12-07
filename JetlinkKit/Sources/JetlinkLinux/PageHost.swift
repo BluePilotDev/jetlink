@@ -237,7 +237,8 @@
       }
       return [
         "latest": latest, "current": current, "newer": PageHost.isNewer(latest, than: current),
-        "url": "https://github.com/zoompilot/jetlink/releases/tag/\(latest)",
+        // BluePilot's fork: the release jetlink update installs, BluePilotDev's
+        "url": "https://github.com/BluePilotDev/jetlink/releases/tag/\(latest)",
       ]
     }
 

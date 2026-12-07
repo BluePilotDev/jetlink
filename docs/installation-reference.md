@@ -399,7 +399,7 @@ To pin a release, pass it to the installer (replace `v0.7.0`);
 `jetlink update --ref latest` follows releases again:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/v0.7.0/install.sh | bash -s -- --ref v0.7.0
+curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/v0.7.0/install.sh | bash -s -- --ref v0.7.0
 ```
 
 <a id="restore-a-docker-image"></a>
@@ -419,7 +419,7 @@ curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/v0.7.0/install.sh
   cannot install a native release, so to come forward again run:
 
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash -s -- --update --ref latest
+  curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/main/install.sh | bash -s -- --update --ref latest
   ```
 
 <a id="faster-boot"></a>

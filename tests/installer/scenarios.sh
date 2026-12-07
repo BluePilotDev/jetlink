@@ -393,8 +393,8 @@ expect_not_ran "libnvinfer-plugin10="
 expect_ran "apt-get -o DPkg::Lock::Timeout=900 -y clean"
 expect_out "TensorRT 10.16.2.10"
 refute "Docker or its toolkit was touched" grep -qE '^(docker|nvidia-ctk) |install .*(docker|nvidia-container)' "$FAKE_LOG"
-expect_ran "https://github.com/zoompilot/jetlink/releases/download/v0.10.0/jetlink-server-0.10.0-linux-aarch64.tar.gz.sha256"
-expect_ran "https://github.com/zoompilot/jetlink/releases/download/v0.10.0/jetlink-server-0.10.0-linux-aarch64.tar.gz"
+expect_ran "https://github.com/BluePilotDev/jetlink/releases/download/v0.10.0/jetlink-server-0.10.0-linux-aarch64.tar.gz.sha256"
+expect_ran "https://github.com/BluePilotDev/jetlink/releases/download/v0.10.0/jetlink-server-0.10.0-linux-aarch64.tar.gz"
 expect_link /opt/jetlink/current /opt/jetlink/0.10.0
 expect_before "jetlink-server backends --backend trt" "systemctl restart jetlink-server"
 expect_out "The server can use the GPU: TensorRT 10.16.2.10 on Orin-sm87"
@@ -525,6 +525,21 @@ expect_not_ran "$(apt_install "libnvinfer10")"
 expect_ran "apt-cache policy libnvinfer10"
 expect_link /opt/jetlink/current /opt/jetlink/0.10.0
 expect_no_file /opt/jetlink/previous
+
+scenario "an update moves a source cloned from zoompilot's repository to this installer's"
+# as an install made with zoompilot's installer has it; the update fetches
+# from REPO_URL, never from GitHub
+git -C /opt/jetlink/src remote set-url origin https://github.com/zoompilot/jetlink.git
+run_installer curl '' --update
+expect_rc 0
+check "origin is not REPO_URL" test "$(git -C /opt/jetlink/src remote get-url origin)" = "$JETLINK_REPO_URL"
+expect_out "Jetlink is installed and running"
+# any other origin, here the same repository by its path, is left as it is
+git -C /opt/jetlink/src remote set-url origin /tmp/repo
+run_installer curl '' --update
+expect_rc 0
+check "another origin was changed" test "$(git -C /opt/jetlink/src remote get-url origin)" = /tmp/repo
+git -C /opt/jetlink/src remote set-url origin "$JETLINK_REPO_URL"
 
 scenario "jetlink caffeinate holds the server awake: a command, -t, until stopped"
 lock_free() { flock --exclusive --nonblock "$LOCK" true; }
@@ -1653,7 +1668,7 @@ reset_box; jetson 39 2.1
 run_installer checkout '' --yes --ref v0.9.0
 expect_rc 1
 expect_out "--ref does nothing from a checkout"
-expect_out "curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/v0.9.0/install.sh | bash -s -- --update --ref v0.9.0"
+expect_out "curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/v0.9.0/install.sh | bash -s -- --update --ref v0.9.0"
 expect_no_file /etc/jetlink
 
 scenario "a tarball from a tree before the native server is refused"
@@ -1701,7 +1716,7 @@ head_before="$(git -C /opt/jetlink/src rev-parse HEAD)"
 FAKE_LATEST=v0.6.0 cli update
 expect_rc 0
 expect_out "runs the server in Docker. Nothing changed."
-expect_out "curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/v0.6.0/install.sh | bash -s -- --update --ref v0.6.0"
+expect_out "curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/v0.6.0/install.sh | bash -s -- --update --ref v0.6.0"
 expect_not_ran "systemctl"
 check "the source moved" test "$(git -C /opt/jetlink/src rev-parse HEAD)" = "$head_before"
 # the installer run by itself, as curl | bash or jetlink setup runs it, keeps the server too

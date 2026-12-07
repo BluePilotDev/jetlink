@@ -65,7 +65,7 @@ Older firmware or problems: [NVIDIA's setup guide](https://docs.nvidia.com/jetso
 On the Jetson, open **Terminal** and paste:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zoompilot/jetlink/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/main/install.sh | bash
 ```
 
 Answer the power questions as above. Installation takes 10–30 minutes; leave
