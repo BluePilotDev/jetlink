@@ -159,6 +159,28 @@
       #expect(try Client.post(signed.port, "/api/action", ["action": "restart"], cookie: cookie).status == 200)
     }
 
+    @Test("BluePilot: an update names its repository and release or branch, and a listing its repository")
+    func updateRepoAndRef() throws {
+      let signed = try Signed()
+      let cookie = try signed.signIn()
+      let update = try Client.post(
+        signed.port, "/api/action", ["action": "update", "repo": "zoompilot/jetlink", "ref": "main"], cookie: cookie)
+      #expect(update.status == 200)
+      #expect(try Client.post(signed.port, "/api/action", ["action": "refs", "repo": "BluePilotDev/jetlink"], cookie: cookie).status == 200)
+      #expect(try Client.post(signed.port, "/api/action", ["action": "repos"], cookie: cookie).status == 200)
+      #expect(signed.system.asked.all == ["update repo=zoompilot/jetlink ref=main", "refs repo=BluePilotDev/jetlink", "repos"])
+    }
+
+    @Test("BluePilot: what the page may pass to jetlink update")
+    func refNames() {
+      for good in ["main", "v0.10.5", "feat/web-picker", "bp_8.0", "BluePilotDev"] { #expect(PageRef.validRef(good), "\(good)") }
+      for bad in ["", "-x", "--repo", "a..b", "a b", "a;b", "'x'", "$(reboot)", "x.lock", "x/", String(repeating: "a", count: 101)] {
+        #expect(!PageRef.validRef(bad), "\(bad)")
+      }
+      for good in ["BluePilotDev/jetlink", "zoompilot/jetlink", "a-b/c.d_e"] { #expect(PageRef.validRepo(good), "\(good)") }
+      for bad in ["jetlink", "a/b/c", "../etc", "a/b;c", "https://github.com/a/b", ""] { #expect(!PageRef.validRepo(bad), "\(bad)") }
+    }
+
     @Test("Commands go to the controller; imports, unloads and shutdowns are the apps' alone")
     func commands() async throws {
       let signed = try Signed()

@@ -5,6 +5,9 @@ BluePilot's fork of zoompilot/jetlink, at zoompilot's v0.10.4 plus one commit (t
 
 **Jetson & Linux PC**
 * **Installs and updates come from BluePilotDev/jetlink.** An install made with zoompilot's installer moves over with `curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/main/install.sh | bash -s -- --update --ref latest`. After that, `jetlink update` and the web page's update check follow this fork's releases.
+* **Change source on the web page.** System > Jetlink > Change source picks the repository (BluePilotDev/jetlink or zoompilot/jetlink, and any in `/etc/jetlink/repos`) and a release or branch, then runs the install. No terminal needed. `jetlink update --repo OWNER/NAME --ref BRANCH` does the same from one.
+* **Any branch installs.** Every branch pushed to BluePilotDev/jetlink gets a ready-made server on its own edge prerelease (`edge-<branch>`), so `--ref <branch>` installs it as `--ref main` does.
+* `--ref` takes release and branch names only.
 
 **Mac, iPhone & Android**
 * Unchanged from zoompilot's v0.10.4. This release's Mac app is unsigned and its Android app has a debug key; use zoompilot's.

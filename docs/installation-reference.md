@@ -385,6 +385,23 @@ Custom distributions need their own USB product ID.
 
 ### Choose a version
 
+BluePilot's fork: the web page's **System > Jetlink > Change source** picks the
+repository and the release or branch, and runs the install. The repositories
+it offers are BluePilotDev/jetlink, zoompilot/jetlink and any `owner/name`
+lines in `/etc/jetlink/repos` (root's file, `#` starts a comment). The same
+from a terminal:
+
+```bash
+jetlink update --repos                                  # the repositories it may follow
+jetlink update --refs --repo BluePilotDev/jetlink       # their releases and built branches
+sudo jetlink update --repo BluePilotDev/jetlink --ref my-branch
+```
+
+Every branch pushed to BluePilotDev/jetlink gets a ready-made server on the
+`edge-<branch>` prerelease (`/` and other characters become `-`), which
+`--ref <branch>` installs. A repository whose Jetlink has no picker
+(zoompilot's) can only be left with the `jetlink` command on the computer.
+
 - The installer installs the newest release; `jetlink update` moves to the
   next. `jetlink update --ref main` switches to development builds (the `edge`
   prerelease).

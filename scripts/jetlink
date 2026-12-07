@@ -15,9 +15,17 @@ UNIT_FILE=/etc/systemd/system/$UNIT.service
 # the server does not suspend while anyone holds a shared lock on this; it
 # makes the file, readable by all, when it starts
 AWAKE_LOCK="${JETLINK_TEST_AWAKE_LOCK:-/run/jetlink-awake.lock}"
-# BluePilot's fork: updates come from BluePilotDev/jetlink, as in install.sh
-GITHUB_REPO=BluePilotDev/jetlink
+# BluePilot's fork: updates come from the GitHub repository install.conf names
+# (JETLINK_GITHUB_REPO, set by load), else BluePilotDev/jetlink, as in
+# install.sh. The web page may move an install to another one of ALLOWED_REPOS,
+# or of the lines of $ETC_DIR/repos, which only root writes.
+DEFAULT_GITHUB_REPO=BluePilotDev/jetlink
+ALLOWED_REPOS=(BluePilotDev/jetlink zoompilot/jetlink)
+REPOS_FILE="$ETC_DIR/repos"
+GITHUB_REPO=$DEFAULT_GITHUB_REPO
 INSTALLER_URL_BASE="https://raw.githubusercontent.com/$GITHUB_REPO"
+# a repository an update moves to (update --repo), set after load
+NEW_REPO=
 # the last release that ran the server in Docker
 DOCKER_LAST=v0.6.0
 
@@ -60,6 +68,37 @@ load() {
   # shellcheck disable=SC1090
   . "$ENV_FILE"
   set +a
+  # BluePilot's fork: the repository this install follows
+  if valid_repo "${JETLINK_GITHUB_REPO:-}"; then GITHUB_REPO=$JETLINK_GITHUB_REPO; else GITHUB_REPO=$DEFAULT_GITHUB_REPO; fi
+  INSTALLER_URL_BASE="https://raw.githubusercontent.com/$GITHUB_REPO"
+}
+
+# BluePilot's fork: a GitHub repository's git URL; the installer scenarios
+# put the repositories in JETLINK_TEST_GITHUB
+github_git_url() {
+  if [ -n "${JETLINK_TEST_GITHUB:-}" ]; then echo "file://$JETLINK_TEST_GITHUB/$1.git"; else echo "https://github.com/$1.git"; fi
+}
+
+# BluePilot's fork: an owner/name on GitHub
+valid_repo() {
+  [[ $1 =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]
+}
+
+# BluePilot's fork: the repositories an update may follow, one a line, the
+# one this install follows first: ALLOWED_REPOS and the lines of REPOS_FILE
+allowed_repos() {
+  local repo
+  {
+    echo "$GITHUB_REPO"
+    printf '%s\n' "${ALLOWED_REPOS[@]}"
+    if [ -r "$REPOS_FILE" ]; then sed -e 's/#.*//' -e 's/[[:space:]]//g' "$REPOS_FILE"; fi
+  } | while IFS= read -r repo; do
+    if valid_repo "$repo"; then echo "$repo"; fi
+  done | awk '!seen[tolower($0)]++'
+}
+
+allowed_repo() {
+  allowed_repos | grep -qixF -- "$1"
 }
 
 as_root() {
@@ -274,6 +313,37 @@ latest_release() {
     | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -n 1
 }
 
+# BluePilot's fork: what `update --ref` may name, as install.sh's valid_ref:
+# a tag or branch name, which goes into git and a URL and nothing else
+valid_ref() {
+  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ ]] && [[ $1 != *..* ]] && [[ $1 != *.lock ]] && [[ $1 != */ ]]
+}
+
+# BluePilot's fork: the prerelease that carries a branch's ready-made server,
+# as install.sh's edge_tag and the release workflow name it: edge for main,
+# edge-<the branch, with anything but letters, digits, . _ - made ->
+edge_tag() {
+  if [ "$1" = main ]; then echo edge; else echo "edge-$(printf '%s' "$1" | sed 's/[^A-Za-z0-9._-]/-/g')"; fi
+}
+
+# BluePilot's fork: what an update can move to, one a line, for the web page's
+# version picker, in REPO (owner/name): `latest`, then `release vX.Y.Z` for
+# each of its releases, newest first, then `branch NAME` for each branch with
+# a ready-made server (its edge prerelease). Nothing, and a failure, without
+# an answer from GitHub.
+list_refs() {
+  local repo=$1 json tags tag branch
+  json="$(curl -fsSL --max-time 20 "https://api.github.com/repos/$repo/releases?per_page=100" 2>/dev/null)" || return 1
+  tags="$(printf '%s\n' "$json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  echo latest
+  printf '%s\n' "$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1.2,1nr -k2,2nr -k3,3nr | sed 's/^/release /' || true
+  { git ls-remote --heads "$(github_git_url "$repo")" 2>/dev/null || true; } | sed -n 's#.*refs/heads/##p' | while IFS= read -r branch; do
+    valid_ref "$branch" || continue
+    tag="$(edge_tag "$branch")"
+    if printf '%s\n' "$tags" | grep -qxF -- "$tag"; then echo "branch $branch"; fi
+  done
+}
+
 # a >= b, for version numbers
 version_ge() {
   [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]
@@ -365,6 +435,11 @@ cmd_power() {
 run_installer() {
   load
   local src="${JETLINK_SOURCE_DIR:-}" ref="${JETLINK_REF:-main}"
+  # BluePilot's fork: update --repo moves the source to that repository and
+  # runs the installer of the ref it moves to, there; the installer saves it
+  if [ -n "$NEW_REPO" ]; then
+    switch_repo "$src" "$@"
+  fi
   if [ "${JETLINK_SOURCE:-git}" = git ] && [ -d "$src/.git" ]; then
     if [ "$1" = --update ] && ! has_option --binary "$@"; then
       # with no answer the installer looks again, and says what it found
@@ -390,6 +465,34 @@ run_installer() {
   # newest release.
   if [ "$ref" = latest ]; then ref=main; fi
   curl -fsSL "$INSTALLER_URL_BASE/$ref/install.sh" | bash -s -- "$@"
+}
+
+# BluePilot's fork: update --repo's move. SRC's origin, when it is a GitHub
+# repository, becomes NEW_REPO's; the ref, --ref's or the saved one (latest:
+# NEW_REPO's newest release), is fetched from there and its installer runs,
+# told the repository in JETLINK_GITHUB_REPO.
+switch_repo() {
+  local src=$1 ref arg next=''
+  shift
+  ref="${JETLINK_REF:-latest}"
+  for arg in "$@"; do
+    if [ "$next" = 1 ]; then ref=$arg; next=''; elif [ "$arg" = --ref ]; then next=1; elif [[ $arg == --ref=* ]]; then ref="${arg#--ref=}"; fi
+  done
+  GITHUB_REPO=$NEW_REPO
+  INSTALLER_URL_BASE="https://raw.githubusercontent.com/$GITHUB_REPO"
+  export JETLINK_GITHUB_REPO=$NEW_REPO
+  [ "${JETLINK_SOURCE:-git}" = git ] && [ -d "$src/.git" ] || return 0
+  case "$(git -C "$src" remote get-url origin 2>/dev/null || true)" in
+    https://github.com/*) git -C "$src" remote set-url origin "https://github.com/$NEW_REPO.git" ;;
+  esac
+  if [ "$ref" = latest ]; then ref="$(latest_release "$src")"; fi
+  [ -n "$ref" ] || { echo "Could not find the newest release of $NEW_REPO." >&2; exit 1; }
+  echo "Getting Jetlink from $NEW_REPO ($ref)..."
+  if ! { git -C "$src" fetch --depth 1 origin "$ref" >/dev/null 2>&1 && git -C "$src" reset --hard FETCH_HEAD >/dev/null; }; then
+    echo "Could not get $ref from $NEW_REPO." >&2
+    exit 1
+  fi
+  exec bash "$src/install.sh" "$@"
 }
 
 main() {
@@ -432,7 +535,46 @@ main() {
         echo "$tag"
         exit 0
       fi
-      as_root update "$@"; run_installer --update "$@" ;;
+      # BluePilot's fork: the repositories an update may follow, this
+      # install's first, and what an update can move to in one of them
+      if [ "${1:-}" = --repos ]; then
+        load
+        allowed_repos
+        exit 0
+      fi
+      if [ "${1:-}" = --refs ]; then
+        load
+        local repo="$GITHUB_REPO"
+        if [ "${2:-}" = --repo ]; then repo="${3:-}"; fi
+        allowed_repo "$repo" || { echo "Not a repository this install may follow: $repo" >&2; exit 2; }
+        list_refs "$repo" || { echo "Could not look up the releases and branches of $repo." >&2; exit 1; }
+        exit 0
+      fi
+      as_root update "$@"
+      # --ref names a tag or branch; --repo one of allowed_repos, and is the
+      # jetlink command's alone: the installers are told in the environment
+      local arg next='' rest=()
+      for arg in "$@"; do
+        case "$next" in
+          ref) valid_ref "$arg" || { echo "Not a release or branch name: $arg" >&2; exit 2; }; rest+=("$arg"); next=''; continue ;;
+          repo) NEW_REPO=$arg; next=''; continue ;;
+        esac
+        case "$arg" in
+          --ref) next=ref; rest+=("$arg") ;;
+          --ref=*) valid_ref "${arg#--ref=}" || { echo "Not a release or branch name: ${arg#--ref=}" >&2; exit 2; }; rest+=("$arg") ;;
+          --repo) next=repo ;;
+          --repo=*) NEW_REPO="${arg#--repo=}" ;;
+          *) rest+=("$arg") ;;
+        esac
+      done
+      if [ -n "$NEW_REPO" ]; then
+        load
+        allowed_repo "$NEW_REPO" || { echo "Not a repository this install may follow: $NEW_REPO" >&2; exit 2; }
+        # as allowed_repos spells it
+        NEW_REPO="$(allowed_repos | grep -ixF -- "$NEW_REPO" | head -n 1)"
+        [ "$NEW_REPO" != "$GITHUB_REPO" ] || NEW_REPO=''
+      fi
+      run_installer --update ${rest[@]+"${rest[@]}"} ;;
     setup|configure|reconfigure) as_root setup "$@"; run_installer --reconfigure "$@" ;;
     password|passwd) as_root password "$@"; cmd_password "$@" ;;
     uninstall|remove) as_root uninstall "$@"; run_installer --uninstall "$@" ;;

@@ -269,6 +269,9 @@ body.applying main { padding-bottom: calc(var(--tabbar) + 110px + env(safe-area-
 .field span { display: block; font-size: 13px; color: var(--dim); margin-bottom: 6px; }
 .field input { width: 100%; min-height: 48px; padding: 0 14px; border-radius: 11px; border: 1px solid var(--line); background: var(--raise); font-size: 17px; }
 .field input:focus { outline: 2px solid var(--info); outline-offset: 0; border-color: transparent; }
+/* BluePilot's fork: the source picker's lists */
+.field select { width: 100%; min-height: 48px; padding: 0 12px; border-radius: 11px; border: 1px solid var(--line); background: var(--raise); font-size: 17px; color: inherit; }
+.field select:focus { outline: 2px solid var(--info); outline-offset: 0; border-color: transparent; }
 .error { color: var(--bad); font-size: 14px; margin: 0 0 10px; }
 .error:empty { display: none; }
 .login .btn { width: 100%; }
@@ -1194,7 +1197,9 @@ function drawSystem() {
   $('ver-run').textContent = hello.version || sys.server_version || '–';
   $('ver-commit').textContent = sys.commit && sys.commit !== 'local' ? sys.commit : '';
   const ref = sys.ref;
-  $('ver-follows').textContent = !sys.installed ? '' : sys.version === 'local' ? 'From a checkout' : ref === 'latest' ? 'Follows releases' : ref === 'main' ? 'Follows main' : ref ? 'Stays on ' + ref : '';
+  const follows = !sys.installed ? '' : sys.version === 'local' ? 'From a checkout' : ref === 'latest' ? 'Follows releases' : ref === 'main' ? 'Follows main' : ref ? 'Stays on ' + ref : '';
+  // BluePilot's fork: and the repository it follows
+  $('ver-follows').textContent = follows && sys.repo && sys.version !== 'local' ? follows + ' · ' + sys.repo : follows;
   const check = $('ver-check');
   if (!controls() || !sys.installed) {
     check.innerHTML = controls() ? '' : `<div class="why">${esc(blocked())}</div>`;
@@ -1208,6 +1213,7 @@ function drawSystem() {
     check.innerHTML = line + '<div class="btns">' +
       `<button type="button" class="btn${offer ? '' : ' primary'}" id="upd-check"${S.checking ? ' disabled' : ''}>${S.checking ? 'Checking' : 'Check for updates'}</button>` +
       (offer ? `<button type="button" class="btn primary" id="upd-go"${why || busyTask() ? ' disabled' : ''}>${u && u.newer ? 'Update to ' + esc(u.latest) : 'Update'}</button>` : '') +
+      (sys.version !== 'local' ? `<button type="button" class="btn" id="upd-source"${why || busyTask() ? ' disabled' : ''}>Change source</button>` : '') +
       '</div>' + (why ? `<div class="why">${esc(why)}</div>` : '');
   }
   drawTask();
@@ -1358,6 +1364,56 @@ function changePassword() {
 
 // actions: {text, tone, disabled (a reason), confirm (a warning that a second
 // tap accepts), run (closes the sheet unless it returns 'keep')}
+// BluePilot's fork: move the install to another repository, release or
+// branch. The Jetson lists the repositories it may follow (jetlink update
+// --repos) and, for the one picked, the releases and the branches with a
+// ready-made server (--refs); Install runs jetlink update --repo --ref.
+async function changeSource() {
+  let repos;
+  try { repos = await api('POST', 'api/action', { action: 'repos' }); } catch (err) { return toast(err.message); }
+  const current = (S.system && S.system.repo) || repos.repo, ref = S.system && S.system.ref;
+  const options = (list, pick) => list.map(([v, t]) => `<option value="${esc(v)}"${v === pick ? ' selected' : ''}>${esc(t)}</option>`).join('');
+  sheet({
+    title: 'Change source',
+    body: '<label class="field"><span>Repository</span><select id="src-repo">' +
+      options(repos.repos.map(r => [r, r]), current) + '</select></label>' +
+      '<label class="field"><span>Release or branch</span><select id="src-ref" disabled><option>Loading</option></select></label>' +
+      '<p class="note" id="src-note"></p>',
+    actions: [{ text: 'Install', tone: 'primary', run: async () => {
+      const repo = $('src-repo').value, pick = $('src-ref').value;
+      if (!pick) throw new Error('Pick a release or branch.');
+      await api('POST', 'api/action', { action: 'update', repo, ref: pick });
+      S.task = { state: 'running', kind: 'update', started_at: Date.now() / 1000, lines: [] };
+      watchTask(true);
+      mark('system', 'settings');
+      toast('Installing ' + repo + ' ' + (pick === 'latest' ? 'newest release' : pick));
+    } }],
+  });
+  const load = async () => {
+    const repo = $('src-repo').value, list = $('src-ref'), note = $('src-note');
+    list.disabled = true;
+    list.innerHTML = '<option>Loading</option>';
+    note.textContent = '';
+    try {
+      const r = await api('POST', 'api/action', { action: 'refs', repo });
+      if (!$('src-repo') || $('src-repo').value !== repo) return;
+      const keep = repo === current ? ref : 'latest';
+      list.innerHTML = options([['latest', 'Newest release, and follow releases']], keep) +
+        (r.releases.length ? '<optgroup label="Releases">' + options(r.releases.map(v => [v, v]), keep) + '</optgroup>' : '') +
+        (r.branches.length ? '<optgroup label="Branches">' + options(r.branches.map(v => [v, v]), keep) + '</optgroup>' : '');
+      list.disabled = false;
+      note.textContent = 'The installer gets it and restarts the server, which takes a few minutes. Your settings, models and engines stay; ' +
+        'until the server is back, the comma drives on its small model.' +
+        (repo !== current ? ' A Jetlink without this picker (zoompilot\'s has none) cannot change the source back from this page; the jetlink command on the ' + machine() + ' can.' : '');
+    } catch (err) {
+      list.innerHTML = '';
+      note.textContent = err.message;
+    }
+  };
+  $('src-repo').onchange = load;
+  load();
+}
+
 function sheet({ title, body, actions }) {
   const d = $('sheet'), box = $('sheet-a');
   $('sheet-t').textContent = title;
@@ -1481,6 +1537,7 @@ async function tapped(t) {
         } }],
       });
     }
+    case 'upd-source': return changeSource();
     case 'apply-go': return applySettings();
     case 'apply-x': S.draft = {}; mark('settings'); return;
     case 'pw-change': return changePassword();

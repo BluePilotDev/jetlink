@@ -259,9 +259,9 @@ final class CountingRegistry: ModelRegistry, @unchecked Sendable {
       asked.append("apply " + settings.keys.sorted().map { "\($0)=\(settings[$0]!)" }.joined(separator: " "))
     }
 
-    func perform(_ action: PageAction, seconds: Int?) throws(PageSystemError) -> [String: Any] {
+    func perform(_ action: PageAction, seconds: Int?, repo: String?, ref: String?) throws(PageSystemError) -> [String: Any] {
       if let refusal = refuse.value { throw refusal }
-      asked.append(action.rawValue + (seconds.map { " \($0)" } ?? ""))
+      asked.append(action.rawValue + (seconds.map { " \($0)" } ?? "") + (repo.map { " repo=\($0)" } ?? "") + (ref.map { " ref=\($0)" } ?? ""))
       return ["did": action.rawValue]
     }
 

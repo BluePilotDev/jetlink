@@ -163,6 +163,8 @@
         "platform": answers.conf["JETLINK_PLATFORM_NAME"] ?? "",
         "version": answers.conf["JETLINK_VERSION"] ?? "",
         "ref": answers.conf["JETLINK_REF"] ?? "",
+        // BluePilot's fork: the GitHub repository this install follows
+        "repo": answers.conf["JETLINK_GITHUB_REPO"] ?? "",
         "commit": answers.conf["JETLINK_COMMIT"] ?? "",
         "server_version": answers.env["JETLINK_SERVER_VERSION"] ?? "",
         "settings": current,
@@ -201,7 +203,7 @@
 
     // MARK: actions
 
-    public func perform(_ action: PageAction, seconds: Int?) throws(PageSystemError) -> [String: Any] {
+    public func perform(_ action: PageAction, seconds: Int?, repo: String?, ref: String?) throws(PageSystemError) -> [String: Any] {
       switch action {
       case .restart, .reboot, .poweroff:
         guard answers() != nil else { throw .refused("Jetlink is not installed here; restart it where it runs.") }
@@ -216,14 +218,68 @@
         return [:]
       case .update:
         guard answers() != nil else { throw .refused("Jetlink is not installed here, so there is nothing to update.") }
-        try startTask(kind: "update", [jetlink, "update"])
-        log.info("web page: updating")
+        // BluePilot's fork: a repository and a release or branch, checked
+        // here, by the jetlink command and by the installer
+        var argv = [jetlink, "update"]
+        if let repo, !repo.isEmpty {
+          guard PageRef.validRepo(repo) else { throw .refused("Not a GitHub repository: \(repo)") }
+          guard try repos().contains(where: { $0.caseInsensitiveCompare(repo) == .orderedSame }) else {
+            throw .refused("\(repo) is not a repository this \(machine) may follow. Add it to /etc/jetlink/repos on the \(machine).")
+          }
+          argv += ["--repo", repo]
+        }
+        if let ref, !ref.isEmpty {
+          guard ref == "latest" || PageRef.validRef(ref) else { throw .refused("Not a release or branch name: \(ref)") }
+          argv += ["--ref", ref]
+        }
+        try startTask(kind: "update", argv)
+        log.info("web page: updating \(argv.dropFirst(2).joined(separator: " "))")
         return [:]
+      case .repos:
+        let list = try repos()
+        return ["repos": list, "repo": list.first ?? ""]
+      case .refs:
+        return try refs(repo: repo)
       case .checkUpdate:
         return try checkUpdate()
       case .keepAwake:
         return try keepAwake(seconds ?? 0)
       }
+    }
+
+    /// BluePilot's fork: "Jetson" or "computer", for the page's words.
+    private var machine: String { answers()?.jetson == false ? "computer" : "Jetson" }
+
+    /// BluePilot's fork: the repositories an update may follow, this
+    /// install's first (`jetlink update --repos`).
+    private func repos() throws(PageSystemError) -> [String] {
+      let result = runner.run([jetlink, "update", "--repos"], timeout: 15)
+      let list = result.output.split(whereSeparator: \.isNewline).map(String.init).filter(PageRef.validRepo)
+      guard result.status == 0, !list.isEmpty else { throw .failed("Could not read the repositories this \(machine) may follow.") }
+      return list
+    }
+
+    /// BluePilot's fork: what an update can move to in `repo`, as
+    /// `jetlink update --refs` lists it: releases, newest first, and the
+    /// branches with a ready-made server.
+    private func refs(repo: String?) throws(PageSystemError) -> [String: Any] {
+      var argv = [jetlink, "update", "--refs"]
+      if let repo, !repo.isEmpty {
+        guard PageRef.validRepo(repo) else { throw .refused("Not a GitHub repository: \(repo)") }
+        argv += ["--repo", repo]
+      }
+      let result = runner.run(argv, timeout: 45)
+      guard result.status == 0 else {
+        let why = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        throw .failed(why.isEmpty ? "Could not list the releases and branches. Is this \(machine) online?" : why)
+      }
+      var releases: [String] = [], branches: [String] = []
+      for line in result.output.split(whereSeparator: \.isNewline) {
+        let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+        guard parts.count == 2, PageRef.validRef(parts[1]) else { continue }
+        if parts[0] == "release" { releases.append(parts[1]) } else if parts[0] == "branch" { branches.append(parts[1]) }
+      }
+      return ["repo": repo ?? "", "releases": releases, "branches": branches]
     }
 
     /// The newest release, as `jetlink update` finds it, and whether it is

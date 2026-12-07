@@ -31,13 +31,22 @@
 # part way through runs nothing, and nothing reading stdin can eat the script.
 set -Eeuo pipefail
 
-# The repository installs and updates come from: its source, its releases'
-# server tarballs, and the newest release. scripts/jetlink names the same one.
-GITHUB_REPO=BluePilotDev/jetlink
-REPO_URL="${JETLINK_REPO_URL:-https://github.com/$GITHUB_REPO.git}"
-RAW_URL=https://raw.githubusercontent.com/$GITHUB_REPO
-API_URL=https://api.github.com/repos/$GITHUB_REPO
-RELEASES_URL=https://github.com/$GITHUB_REPO/releases/download
+# BluePilot's fork: the GitHub repository installs and updates come from (its
+# source, its releases' server tarballs, the newest release): JETLINK_GITHUB_REPO
+# as the jetlink command passes it (the web page's choice), else the one
+# install.conf saved (load_previous), else BluePilotDev/jetlink.
+DEFAULT_GITHUB_REPO=BluePilotDev/jetlink
+REPO_FROM_ENV=''
+set_repo() {
+  [[ $1 =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || return 1
+  GITHUB_REPO=$1
+  REPO_URL="${JETLINK_REPO_URL:-https://github.com/$GITHUB_REPO.git}"
+  RAW_URL=https://raw.githubusercontent.com/$GITHUB_REPO
+  API_URL=https://api.github.com/repos/$GITHUB_REPO
+  RELEASES_URL=https://github.com/$GITHUB_REPO/releases/download
+}
+set_repo "$DEFAULT_GITHUB_REPO"
+if [ -n "${JETLINK_GITHUB_REPO:-}" ] && set_repo "$JETLINK_GITHUB_REPO"; then REPO_FROM_ENV=1; fi
 ETC_DIR=/etc/jetlink
 CONF="$ETC_DIR/install.conf"
 ENV_FILE="$ETC_DIR/server.env"
@@ -741,9 +750,12 @@ load_previous() {
   [ -r "$CONF" ] || return 0
   HAD_INSTALL=1
   # only from the files: the jetlink command runs this with them exported
-  local JETLINK_REF='' JETLINK_VERSION='' JETLINK_STATUS_PORT='' JETLINK_SLEEP_AFTER_HELD=''
+  local JETLINK_REF='' JETLINK_VERSION='' JETLINK_STATUS_PORT='' JETLINK_SLEEP_AFTER_HELD='' JETLINK_GITHUB_REPO=''
   # shellcheck disable=SC1090
   . "$CONF"
+  # BluePilot's fork: the repository this install follows, unless the jetlink
+  # command named one
+  if [ -z "$REPO_FROM_ENV" ] && [ -n "$JETLINK_GITHUB_REPO" ]; then set_repo "$JETLINK_GITHUB_REPO" || true; fi
   # what the server runs with, the sleep delay and the cache among it
   # shellcheck disable=SC1090
   [ -r "$ENV_FILE" ] && . "$ENV_FILE"
@@ -1452,17 +1464,38 @@ choose_server() {
       "  ./install.sh --binary dist/jetlink-server-<version>-$FLAVOR.tar.gz"
   fi
   case "$RESOLVED" in
-    main) ASSET_URL="$RELEASES_URL/edge/jetlink-server-edge-$FLAVOR.tar.gz" ;;
     v[0-9]*)
       ASSET_URL="$RELEASES_URL/$RESOLVED/jetlink-server-${RESOLVED#v}-$FLAVOR.tar.gz"
       if docker_release "$RESOLVED"; then GOING_BACK=1; fi ;;
-    *) no_server ;;
+    local) no_server ;;
+    # BluePilot's fork: any other branch, as main, from its edge prerelease,
+    # which the release workflow makes on the branch's first push. One that
+    # is not there (404) stops here, before anything changes.
+    *)
+      ASSET_URL="$RELEASES_URL/$(edge_tag "$RESOLVED")/jetlink-server-edge-$FLAVOR.tar.gz"
+      local rc=0
+      curl -fsSL --max-time 20 -o /dev/null "$ASSET_URL.sha256" >>"$LOG" 2>&1 || rc=$?
+      if [ "$rc" = 22 ]; then no_server; fi ;;
   esac
 }
 
 no_server() {
   die "There is no ready-made Jetlink server for $RESOLVED." \
-    "Build one with scripts/build-linux.sh $FLAVOR and install it with --binary."
+    "The release workflow builds one for each branch pushed to $GITHUB_REPO; wait for its build," \
+    "or build one with scripts/build-linux.sh $FLAVOR and install it with --binary."
+}
+
+# BluePilot's fork: what --ref may name, a tag or branch name that goes into
+# git and a URL and nothing else (scripts/jetlink has the same)
+valid_ref() {
+  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ ]] && [[ $1 != *..* ]] && [[ $1 != *.lock ]] && [[ $1 != */ ]]
+}
+
+# BluePilot's fork: the prerelease that carries a branch's ready-made server:
+# edge for main, edge-<the branch, with anything but letters, digits, . _ -
+# made -> (scripts/jetlink and the release workflow name it the same)
+edge_tag() {
+  if [ "$1" = main ]; then echo edge; else echo "edge-$(printf '%s' "$1" | sed 's/[^A-Za-z0-9._-]/-/g')"; fi
 }
 
 prepare_source() {
@@ -1471,7 +1504,7 @@ prepare_source() {
     return 0
   fi
   if [ -d "$SOURCE_DIR/.git" ]; then
-    move_from_zoompilot
+    follow_repo
     step "Getting Jetlink ($RESOLVED)" as_root sh -c "git -C '$SOURCE_DIR' fetch --depth 1 origin '$RESOLVED' && git -C '$SOURCE_DIR' reset --hard FETCH_HEAD"
   else
     step "Getting Jetlink ($RESOLVED)" as_root sh -c "rm -rf '$SOURCE_DIR' && mkdir -p '$SRC_ROOT' && git clone --depth 1 --branch '$RESOLVED' '$REPO_URL' '$SOURCE_DIR'"
@@ -1480,14 +1513,16 @@ prepare_source() {
   hand_over
 }
 
-# BluePilot's fork: a source cloned from zoompilot's repository follows this
-# installer's REPO_URL from its first update here on. Any other origin (a
-# mirror, a test's) is left as it is.
-move_from_zoompilot() {
+# BluePilot's fork: a source cloned from a GitHub repository follows the one
+# this install follows (REPO_URL): an install made from zoompilot's moves here
+# on its first update, and the web page's choice of repository takes effect.
+# Any other origin (a mirror, a test's) is left as it is.
+follow_repo() {
   local origin
   origin="$(as_root git -C "$SOURCE_DIR" remote get-url origin 2>/dev/null || true)"
   case "$origin" in
-    https://github.com/zoompilot/jetlink | https://github.com/zoompilot/jetlink.git)
+    "$REPO_URL") ;;
+    https://github.com/*)
       printf '\n==> origin %s becomes %s\n' "$origin" "$REPO_URL" >>"$LOG"
       as_root git -C "$SOURCE_DIR" remote set-url origin "$REPO_URL" >>"$LOG" 2>&1
       ;;
@@ -2349,6 +2384,7 @@ write_conf() {
   {
     echo "# The answers the Jetlink installer was given; it reads them back on an update."
     printf 'JETLINK_REF=%q\n' "$REF"
+    printf 'JETLINK_GITHUB_REPO=%q\n' "$GITHUB_REPO"
     printf 'JETLINK_VERSION=%q\n' "$RESOLVED"
     printf 'JETLINK_SOURCE=%q\n' "$SOURCE"
     printf 'JETLINK_SOURCE_DIR=%q\n' "$SOURCE_DIR"
@@ -2645,6 +2681,11 @@ parse_args() {
     esac
     shift
   done
+  # BluePilot's fork: the web page passes --ref through jetlink update, and
+  # the ref goes into git commands run under sh -c
+  if [ -n "$OPT_REF" ] && ! valid_ref "$OPT_REF"; then
+    die "Not a release or branch name: $OPT_REF"
+  fi
   if [ ${#OPT_SET[@]} -gt 0 ]; then
     if [ "$OPT_UPDATE" = 1 ] || [ "$OPT_UNINSTALL" = 1 ] || [ -n "$OPT_REF" ] || [ -n "$OPT_BINARY" ]; then
       die "--set does not go with --update, --uninstall, --ref or --binary." \

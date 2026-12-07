@@ -18,7 +18,9 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: [main]
+    # BluePilot's fork builds every branch's server, for install.sh --ref
+    # <branch> and the web page's version picker; zoompilot's only main's
+    branches: ["**"]
 
 concurrency:
   group: release-${{ github.ref }}
@@ -38,8 +40,10 @@ jobs:
     name: What changed
     runs-on: ubuntu-24.04
     outputs:
-      # a tag builds everything; main only what the server is built from
-      server: ${{ github.ref_type == 'tag' || steps.filter.outputs.apps == 'true' }}
+      # a tag builds everything; main only what the server is built from.
+      # BluePilot's fork: any other branch always, since its edge-<branch>
+      # prerelease may not exist yet
+      server: ${{ github.ref_type == 'tag' || steps.filter.outputs.apps == 'true' || (github.repository == 'BluePilotDev/jetlink' && github.ref != 'refs/heads/main') }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -331,8 +335,9 @@ jobs:
   linux-server:
     name: Linux server (${{ matrix.flavor }})
     needs: changes
-    # a fork's main has no edge prerelease to fill; BluePilotDev's does
-    if: needs.changes.outputs.server == 'true' && (github.ref_type == 'tag' || github.repository == 'zoompilot/jetlink' || github.repository == 'BluePilotDev/jetlink')
+    # a fork's branches have no edge prerelease to fill; BluePilotDev's each
+    # have one, zoompilot's main has edge
+    if: needs.changes.outputs.server == 'true' && (github.ref_type == 'tag' || (github.repository == 'zoompilot/jetlink' && github.ref == 'refs/heads/main') || github.repository == 'BluePilotDev/jetlink')
     strategy:
       fail-fast: false
       matrix:
@@ -414,7 +419,7 @@ jobs:
   edge:
     name: Edge prerelease
     needs: linux-server
-    if: github.ref == 'refs/heads/main' && (github.repository == 'zoompilot/jetlink' || github.repository == 'BluePilotDev/jetlink')
+    if: github.ref_type == 'branch' && ((github.repository == 'zoompilot/jetlink' && github.ref == 'refs/heads/main') || github.repository == 'BluePilotDev/jetlink')
     runs-on: ubuntu-24.04
     steps:
       - name: Download the Linux server
@@ -443,21 +448,25 @@ jobs:
             mv "${found[0]}" "$name"
             sha256sum "$name" > "$name.sha256"
           done
-          NOTES="Builds of main at ${GITHUB_SHA::7}, for testing. install.sh --ref main installs them."
-          if gh release view edge >/dev/null 2>&1; then
-            # the tag follows main
-            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/edge" -f sha="$GITHUB_SHA" -F force=true >/dev/null
-            gh release edit edge --prerelease --notes "$NOTES"
-          elif gh api "repos/$GH_REPO/git/refs/tags/edge" >/dev/null 2>&1; then
+          # edge for main; BluePilot's fork: edge-<branch> for any other, with
+          # anything but letters, digits, . _ - made - (install.sh's edge_tag)
+          BRANCH="$GITHUB_REF_NAME"
+          if [ "$BRANCH" = main ]; then TAG=edge TITLE=Edge; else TAG="edge-$(printf '%s' "$BRANCH" | sed 's/[^A-Za-z0-9._-]/-/g')" TITLE="Edge ($BRANCH)"; fi
+          NOTES="Builds of $BRANCH at ${GITHUB_SHA::7}, for testing. install.sh --ref $BRANCH installs them."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # the tag follows the branch
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release edit "$TAG" --prerelease --notes "$NOTES"
+          elif gh api "repos/$GH_REPO/git/refs/tags/$TAG" >/dev/null 2>&1; then
             # a fork has the tag, copied from its parent, but not the release:
-            # move the tag to main first, or the release would name the
+            # move the tag to the branch first, or the release would name the
             # parent's commit (create ignores --target for a tag that exists)
-            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/edge" -f sha="$GITHUB_SHA" -F force=true >/dev/null
-            gh release create edge --prerelease --title "Edge" --notes "$NOTES"
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release create "$TAG" --prerelease --title "$TITLE" --notes "$NOTES"
           else
-            gh release create edge --prerelease --title "Edge" --notes "$NOTES" --target "$GITHUB_SHA"
+            gh release create "$TAG" --prerelease --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA"
           fi
-          gh release upload edge --clobber jetlink-server-edge-linux-*
+          gh release upload "$TAG" --clobber jetlink-server-edge-linux-*
 
   release:
     name: GitHub release

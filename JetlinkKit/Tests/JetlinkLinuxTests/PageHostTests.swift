@@ -239,6 +239,43 @@
       #expect(installed.commands.ran.wait(timeout: 3) { $0.contains(["systemctl", "--no-block", "reboot"]) })
     }
 
+    @Test("BluePilot: an update to another repository and branch is jetlink update --repo --ref, an allowed one only")
+    func updateToRepoAndRef() throws {
+      let installed = Installed(
+        commands: FakeCommands { $0.suffix(2) == ["update", "--repos"] ? (0, "BluePilotDev/jetlink\nzoompilot/jetlink\n") : (0, "") })
+      _ = try installed.host.perform(.update, seconds: nil, repo: "zoompilot/jetlink", ref: "feat/web")
+      #expect(installed.commands.ran.all.last?.suffix(6) == ["/usr/local/bin/jetlink", "update", "--repo", "zoompilot/jetlink", "--ref", "feat/web"])
+      // the next waits for that run, so each refusal below is its own
+      let fresh = Installed(
+        commands: FakeCommands { $0.suffix(2) == ["update", "--repos"] ? (0, "BluePilotDev/jetlink\nzoompilot/jetlink\n") : (0, "") })
+      #expect(throws: PageSystemError.self) { try fresh.host.perform(.update, seconds: nil, repo: "someone/else", ref: nil) }
+      #expect(throws: PageSystemError.self) { try fresh.host.perform(.update, seconds: nil, repo: "zoompilot/jetlink;reboot", ref: nil) }
+      #expect(throws: PageSystemError.self) { try fresh.host.perform(.update, seconds: nil, repo: nil, ref: "'; reboot; '") }
+      #expect(throws: PageSystemError.self) { try fresh.host.perform(.update, seconds: nil, repo: nil, ref: "-x") }
+      #expect(fresh.commands.ran.all.allSatisfy { $0.first != "systemd-run" })
+      _ = try fresh.host.perform(.update, seconds: nil, repo: nil, ref: "latest")
+      #expect(fresh.commands.ran.all.last?.suffix(4) == ["/usr/local/bin/jetlink", "update", "--ref", "latest"])
+    }
+
+    @Test("BluePilot: the repositories and a repository's releases and branches, as jetlink update lists them")
+    func reposAndRefs() throws {
+      let installed = Installed(
+        commands: FakeCommands {
+          if $0.suffix(2) == ["update", "--repos"] { return (0, "BluePilotDev/jetlink\nzoompilot/jetlink\n") }
+          if $0.suffix(4) == ["update", "--refs", "--repo", "zoompilot/jetlink"] {
+            return (0, "latest\nrelease v0.10.5\nrelease v0.10.4\nbranch main\nbranch feat/web\nbranch bad name\n")
+          }
+          return (1, "Could not look up the releases and branches.\n")
+        })
+      let repos = try installed.host.perform(.repos, seconds: nil)
+      #expect(repos["repos"] as? [String] == ["BluePilotDev/jetlink", "zoompilot/jetlink"] && repos["repo"] as? String == "BluePilotDev/jetlink")
+      let refs = try installed.host.perform(.refs, seconds: nil, repo: "zoompilot/jetlink", ref: nil)
+      #expect(refs["releases"] as? [String] == ["v0.10.5", "v0.10.4"])
+      #expect(refs["branches"] as? [String] == ["main", "feat/web"])
+      #expect(throws: PageSystemError.self) { try installed.host.perform(.refs, seconds: nil, repo: nil, ref: nil) }
+      #expect(throws: PageSystemError.self) { try installed.host.perform(.refs, seconds: nil, repo: "../etc", ref: nil) }
+    }
+
     @Test("The newest release is what jetlink update --check names")
     func checkUpdate() throws {
       let newer = Installed(commands: FakeCommands { $0.suffix(2) == ["update", "--check"] ? (0, "v0.7.4\n") : (0, "") })

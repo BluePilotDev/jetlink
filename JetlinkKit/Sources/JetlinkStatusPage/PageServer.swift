@@ -368,7 +368,8 @@
         guard let action = (body["action"] as? String).flatMap(PageAction.init(rawValue:)) else { return PageResponse.error(400, "Say which action.") }
         if action.interruptsComma && feed.isDriving { return PageServer.parkedOnly }
         do {
-          var reply = try system.perform(action, seconds: (body["seconds"] as? NSNumber)?.intValue)
+          var reply = try system.perform(
+            action, seconds: (body["seconds"] as? NSNumber)?.intValue, repo: body["repo"] as? String, ref: body["ref"] as? String)
           reply["ok"] = true
           return PageResponse.json(200, reply)
         } catch {

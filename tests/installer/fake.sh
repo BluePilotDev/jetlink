@@ -370,6 +370,12 @@ case "$name" in
         [ -n "${FAKE_LATEST:-}" ] || { echo "curl: (22) The requested URL returned error: 403" >&2; exit 22; }
         printf '{\n  "html_url": "https://github.com/zoompilot/jetlink/releases/tag/%s",\n  "tag_name": "%s",\n  "prerelease": false\n}\n' \
           "$FAKE_LATEST" "$FAKE_LATEST" ;;
+      https://api.github.com/repos/*/releases\?per_page=100)
+        # BluePilot's fork: a repository's releases, FAKE_RELEASES's tags
+        [ -n "${FAKE_RELEASES:-}" ] || { echo "curl: (22) The requested URL returned error: 403" >&2; exit 22; }
+        printf '[\n'
+        for t in $FAKE_RELEASES; do printf '  {\n    "tag_name": "%s",\n    "prerelease": false\n  },\n' "$t"; done
+        printf '  {}\n]\n' ;;
       https://github.com/zoompilot/jetlink/releases/download/*|https://github.com/BluePilotDev/jetlink/releases/download/*)
         # the assets scenarios.sh made; the first FAKE_DOWNLOAD_FAILS server
         # downloads are cut off part way

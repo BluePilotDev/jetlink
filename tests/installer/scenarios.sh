@@ -541,6 +541,54 @@ expect_rc 0
 check "another origin was changed" test "$(git -C /opt/jetlink/src remote get-url origin)" = /tmp/repo
 git -C /opt/jetlink/src remote set-url origin "$JETLINK_REPO_URL"
 
+scenario "BluePilot: an install saves the repository it follows, and jetlink names the ones it may follow"
+expect_in /etc/jetlink/install.conf "JETLINK_GITHUB_REPO=BluePilotDev/jetlink"
+cli update --repos
+expect_rc 0
+check "BluePilotDev/jetlink is not first" test "$(head -n 1 "$OUT")" = BluePilotDev/jetlink
+expect_out "zoompilot/jetlink"
+printf '# mine\nme/jetlink  # a fork of my own\nnot a repo\n' >/etc/jetlink/repos
+cli update --repos
+expect_out "me/jetlink"
+expect_no_out "not a repo"
+rm -f /etc/jetlink/repos
+
+scenario "BluePilot: jetlink lists a repository's releases and the branches with a ready-made server"
+git -C /tmp/repo branch -f feat/web HEAD
+git -C /tmp/repo branch -f no-build HEAD
+mkdir -p /tmp/gh/BluePilotDev
+ln -sfn /tmp/repo/.git /tmp/gh/BluePilotDev/jetlink.git
+JETLINK_TEST_GITHUB=/tmp/gh FAKE_RELEASES="v0.9.0 v0.10.0 edge edge-feat-web" cli update --refs
+expect_rc 0
+check "the list is not latest, the releases newest first, then the branches built" \
+  test "$(cat "$OUT")" = "$(printf 'latest\nrelease v0.10.0\nrelease v0.9.0\nbranch feat/web\nbranch main')"
+cli update --refs --repo someone/else
+expect_rc 2
+expect_out "Not a repository this install may follow: someone/else"
+FAKE_RELEASES='' cli update --refs
+expect_rc 1
+
+scenario "BluePilot: a branch installs from its edge prerelease, and --ref takes names alone"
+make_release edge-feat-web 0.11.0-dev.2 edge
+run_installer curl '' --update --ref feat/web
+expect_rc 0
+expect_ran "releases/download/edge-feat-web/jetlink-server-edge-linux-aarch64.tar.gz"
+expect_in /etc/jetlink/install.conf "JETLINK_REF=feat/web"
+run_installer curl '' --update --ref no-build
+expect_rc 1
+expect_out "There is no ready-made Jetlink server for no-build."
+run_installer curl '' --update --ref "x'; reboot; '"
+expect_rc 1
+expect_out "Not a release or branch name"
+cli update --ref 'a;b'
+expect_rc 2
+expect_out "Not a release or branch name: a;b"
+cli update --repo someone/else
+expect_rc 2
+run_installer curl '' --update --ref latest
+expect_rc 0
+expect_in /etc/jetlink/install.conf "JETLINK_REF=latest"
+
 scenario "jetlink caffeinate holds the server awake: a command, -t, until stopped"
 lock_free() { flock --exclusive --nonblock "$LOCK" true; }
 # a command: held while it runs, and its exit status comes back
