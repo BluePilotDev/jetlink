@@ -59,7 +59,7 @@ EOF
 load() {
   if [ ! -r "$CONF" ] || [ ! -r "$ENV_FILE" ]; then
     echo "${R}Jetlink is not installed here.${N} Install it with:"
-    echo "  curl -fsSL $INSTALLER_URL_BASE/main/install.sh | bash"
+    echo "  curl -fsSL $INSTALLER_URL_BASE/$(edge_branch "$GITHUB_REPO")/install.sh | bash"
     exit 1
   fi
   set -a
@@ -71,6 +71,13 @@ load() {
   # BluePilot's fork: the repository this install follows
   if valid_repo "${JETLINK_GITHUB_REPO:-}"; then GITHUB_REPO=$JETLINK_GITHUB_REPO; else GITHUB_REPO=$DEFAULT_GITHUB_REPO; fi
   INSTALLER_URL_BASE="https://raw.githubusercontent.com/$GITHUB_REPO"
+}
+
+# BluePilot's fork: the branch a repository's (owner/name) development builds
+# come from, as install.sh's EDGE_BRANCH: bp-jetlink in BluePilotDev/jetlink,
+# whose main is the untouched copy of zoompilot's, and main in any other
+edge_branch() {
+  if grep -qixF -- "$DEFAULT_GITHUB_REPO" <<<"$1"; then echo bp-jetlink; else echo main; fi
 }
 
 # BluePilot's fork: a GitHub repository's git URL; the installer scenarios
@@ -320,10 +327,10 @@ valid_ref() {
 }
 
 # BluePilot's fork: the prerelease that carries a branch's ready-made server,
-# as install.sh's edge_tag and the release workflow name it: edge for main,
-# edge-<the branch, with anything but letters, digits, . _ - made ->
-edge_tag() {
-  if [ "$1" = main ]; then echo edge; else echo "edge-$(printf '%s' "$1" | sed 's/[^A-Za-z0-9._-]/-/g')"; fi
+# as install.sh's edge_tag and the release workflow name it: edge for REPO's
+# edge_branch, edge-<the branch, with anything but letters, digits, . _ - made ->
+edge_tag() {  # edge_tag BRANCH REPO
+  if [ "$1" = "$(edge_branch "$2")" ]; then echo edge; else echo "edge-$(printf '%s' "$1" | sed 's/[^A-Za-z0-9._-]/-/g')"; fi
 }
 
 # BluePilot's fork: what an update can move to, one a line, for the web page's
@@ -339,7 +346,7 @@ list_refs() {
   printf '%s\n' "$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1.2,1nr -k2,2nr -k3,3nr | sed 's/^/release /' || true
   { git ls-remote --heads "$(github_git_url "$repo")" 2>/dev/null || true; } | sed -n 's#.*refs/heads/##p' | while IFS= read -r branch; do
     valid_ref "$branch" || continue
-    tag="$(edge_tag "$branch")"
+    tag="$(edge_tag "$branch" "$repo")"
     if printf '%s\n' "$tags" | grep -qxF -- "$tag"; then echo "branch $branch"; fi
   done
 }
@@ -434,7 +441,19 @@ cmd_power() {
 # installer does.
 run_installer() {
   load
-  local src="${JETLINK_SOURCE_DIR:-}" ref="${JETLINK_REF:-main}"
+  # BluePilot's fork: main, saved before the branch was renamed, is bp-jetlink
+  # (the installer saves the new name, and says so). An install on development
+  # builds stays on them when update --repo moves it: --ref names the new
+  # repository's branch, since the installer there knows only the saved one
+  local dev_branch
+  dev_branch="$(edge_branch "${NEW_REPO:-$GITHUB_REPO}")"
+  if [ "${JETLINK_REF:-}" = main ]; then
+    JETLINK_REF=$dev_branch
+  elif [ -n "$NEW_REPO" ] && [ "${JETLINK_REF:-}" = "$(edge_branch "$GITHUB_REPO")" ]; then
+    JETLINK_REF=$dev_branch
+    has_option --ref "$@" || set -- "$@" --ref "$dev_branch"
+  fi
+  local src="${JETLINK_SOURCE_DIR:-}" ref="${JETLINK_REF:-$dev_branch}"
   # BluePilot's fork: update --repo moves the source to that repository and
   # runs the installer of the ref it moves to, there; the installer saves it
   if [ -n "$NEW_REPO" ]; then
@@ -461,9 +480,9 @@ run_installer() {
     fi
     exec bash "$src/install.sh" "$@"
   fi
-  # The source copy is gone: fetch the installer again. main's installs the
+  # The source copy is gone: fetch the installer again. dev_branch's installs the
   # newest release.
-  if [ "$ref" = latest ]; then ref=main; fi
+  if [ "$ref" = latest ]; then ref=$dev_branch; fi
   curl -fsSL "$INSTALLER_URL_BASE/$ref/install.sh" | bash -s -- "$@"
 }
 
@@ -478,6 +497,8 @@ switch_repo() {
   for arg in "$@"; do
     if [ "$next" = 1 ]; then ref=$arg; next=''; elif [ "$arg" = --ref ]; then next=1; elif [[ $arg == --ref=* ]]; then ref="${arg#--ref=}"; fi
   done
+  # main given with --ref: the installer it runs maps it the same way
+  if [ "$ref" = main ]; then ref="$(edge_branch "$NEW_REPO")"; fi
   GITHUB_REPO=$NEW_REPO
   INSTALLER_URL_BASE="https://raw.githubusercontent.com/$GITHUB_REPO"
   export JETLINK_GITHUB_REPO=$NEW_REPO

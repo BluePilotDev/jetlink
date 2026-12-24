@@ -11,9 +11,9 @@
 > **BluePilot's fork.** This is [BluePilotDev/jetlink](https://github.com/BluePilotDev/jetlink), a fork of
 > [zoompilot/jetlink](https://github.com/zoompilot/jetlink) by Zeph Leggett. The Jetson and Linux PC installer here
 > installs and updates from this fork's releases. Install with
-> `curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/main/install.sh | bash`; an install made from
+> `curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/bp-jetlink/install.sh | bash`; an install made from
 > zoompilot's installer moves here with
-> `curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/main/install.sh | bash -s -- --update --ref latest`.
+> `curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/bp-jetlink/install.sh | bash -s -- --update --ref latest`.
 > The Mac, iPhone and Android apps are zoompilot's; use theirs.
 
 **Jetlink is experimental.** It requires a comma running an openpilot fork

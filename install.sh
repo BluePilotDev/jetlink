@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Jetlink installer, for an NVIDIA Jetson or a Linux PC with an NVIDIA GPU.
 #
-#   curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/bp-jetlink/install.sh | bash
 #
 # BluePilot's fork of zoompilot/jetlink: it installs and updates from
 # BluePilotDev/jetlink's releases (GITHUB_REPO below), not zoompilot's.
@@ -44,6 +44,9 @@ set_repo() {
   RAW_URL=https://raw.githubusercontent.com/$GITHUB_REPO
   API_URL=https://api.github.com/repos/$GITHUB_REPO
   RELEASES_URL=https://github.com/$GITHUB_REPO/releases/download
+  # BluePilot's fork: the branch development builds come from: bp-jetlink here,
+  # where main is the untouched copy of zoompilot's; main in any other repository
+  if grep -qixF -- "$DEFAULT_GITHUB_REPO" <<<"$GITHUB_REPO"; then EDGE_BRANCH=bp-jetlink; else EDGE_BRANCH=main; fi
 }
 set_repo "$DEFAULT_GITHUB_REPO"
 if [ -n "${JETLINK_GITHUB_REPO:-}" ] && set_repo "$JETLINK_GITHUB_REPO"; then REPO_FROM_ENV=1; fi
@@ -295,7 +298,7 @@ open_input() {
   else
     die "There is no terminal to ask questions in." \
       "Run this in a terminal, or add --yes to take the recommended answers:" \
-      "  curl -fsSL $RAW_URL/main/install.sh | bash -s -- --yes"
+      "  curl -fsSL $RAW_URL/$EDGE_BRANCH/install.sh | bash -s -- --yes"
   fi
 }
 
@@ -790,6 +793,15 @@ load_previous() {
 # Docker (a rollback, `--ref v0.6.0`) that --binary moves to the native
 # server: kept, the pin would hold every later update to that release.
 choose_ref() {
+  # BluePilot's fork: main, given here or saved before the branch was renamed,
+  # is bp-jetlink (a saved one with no JETLINK_VERSION is the case below)
+  if [ "${OPT_REF:-$REF}" = main ] && [ -n "$OPT_REF$RESOLVED" ] && [ "$EDGE_BRANCH" != main ]; then
+    if [ -n "$OPT_REF" ]; then OPT_REF=$EDGE_BRANCH; else REF=$EDGE_BRANCH; fi
+    if [ "$SOURCE" != local ]; then
+      note "In $GITHUB_REPO, main is now zoompilot's; using $EDGE_BRANCH, BluePilot's development builds."
+    fi
+  fi
+  if [ "$RESOLVED" = main ]; then RESOLVED=$EDGE_BRANCH; fi
   # a checkout installs what is in it, so a ref there would do nothing
   if [ "$SOURCE" = local ] && [ -n "$OPT_REF" ]; then
     die "--ref does nothing from a checkout, which installs what is in it." \
@@ -799,9 +811,9 @@ choose_ref() {
   if [ -n "$OPT_REF" ]; then
     REF="$OPT_REF"
   elif [ "$REF" = main ] && [ -z "$RESOLVED" ]; then
-    REF=latest RESOLVED=main
+    REF=latest RESOLVED=$EDGE_BRANCH
     if [ "$SOURCE" != local ]; then
-      note "Jetlink now follows releases; for development builds, use --ref main."
+      note "Jetlink now follows releases; for development builds, use --ref $EDGE_BRANCH."
     fi
   elif [ -n "$OPT_BINARY" ] && docker_release "$REF"; then
     note "Jetlink follows releases again: it was pinned to $REF, which runs the server in Docker."
@@ -897,7 +909,7 @@ check_set() {
   [ "$DOCKER_ERA" = 0 ] || die "This install runs the server in Docker, and --set changes only a native one." \
     "Move it out of Docker first: jetlink update"
   { [ "$HAD_INSTALL" = 1 ] && [ -L "$SRC_ROOT/current" ]; } || die "Jetlink is not installed here, so --set has nothing to change." \
-    "Install it first: curl -fsSL $RAW_URL/main/install.sh | bash"
+    "Install it first: curl -fsSL $RAW_URL/$EDGE_BRANCH/install.sh | bash"
   [ -f "$SOURCE_DIR/scripts/jetlink" ] || die "--set keeps the Jetlink files in $SOURCE_DIR, and they are missing." \
     "Get them back with: jetlink update"
   local kv key value
@@ -1175,7 +1187,7 @@ offer_driver() {
   heading "The NVIDIA driver is installed."
   say "  Restart the computer, then run the installer again:"
   if [ "$REF" = latest ]; then
-    say "    curl -fsSL $RAW_URL/main/install.sh | bash"
+    say "    curl -fsSL $RAW_URL/$EDGE_BRANCH/install.sh | bash"
   else
     say "    curl -fsSL $RAW_URL/$REF/install.sh | bash -s -- --ref $REF"
   fi
@@ -1468,7 +1480,7 @@ choose_server() {
       ASSET_URL="$RELEASES_URL/$RESOLVED/jetlink-server-${RESOLVED#v}-$FLAVOR.tar.gz"
       if docker_release "$RESOLVED"; then GOING_BACK=1; fi ;;
     local) no_server ;;
-    # BluePilot's fork: any other branch, as main, from its edge prerelease,
+    # BluePilot's fork: any other branch, as EDGE_BRANCH, from its edge prerelease,
     # which the release workflow makes on the branch's first push. One that
     # is not there (404) stops here, before anything changes.
     *)
@@ -1492,10 +1504,10 @@ valid_ref() {
 }
 
 # BluePilot's fork: the prerelease that carries a branch's ready-made server:
-# edge for main, edge-<the branch, with anything but letters, digits, . _ -
+# edge for EDGE_BRANCH, edge-<the branch, with anything but letters, digits, . _ -
 # made -> (scripts/jetlink and the release workflow name it the same)
 edge_tag() {
-  if [ "$1" = main ]; then echo edge; else echo "edge-$(printf '%s' "$1" | sed 's/[^A-Za-z0-9._-]/-/g')"; fi
+  if [ "$1" = "$EDGE_BRANCH" ]; then echo edge; else echo "edge-$(printf '%s' "$1" | sed 's/[^A-Za-z0-9._-]/-/g')"; fi
 }
 
 prepare_source() {
@@ -1537,7 +1549,7 @@ hand_over() {
   [ -f "$SOURCE_DIR/scripts/jetlink-run-server" ] || return 0
   [ -z "$OPT_BINARY" ] || die "$RESOLVED runs Jetlink in Docker, so --binary does not apply to it."
   note "$RESOLVED runs Jetlink in Docker; its own installer takes over from here."
-  note "To come back later: curl -fsSL $RAW_URL/main/install.sh | bash -s -- --update --ref latest"
+  note "To come back later: curl -fsSL $RAW_URL/$EDGE_BRANCH/install.sh | bash -s -- --update --ref latest"
   save_log >/dev/null
   exec bash "$SOURCE_DIR/install.sh" "${ARGS[@]}"
 }

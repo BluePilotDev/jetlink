@@ -1197,7 +1197,8 @@ function drawSystem() {
   $('ver-run').textContent = hello.version || sys.server_version || '–';
   $('ver-commit').textContent = sys.commit && sys.commit !== 'local' ? sys.commit : '';
   const ref = sys.ref;
-  const follows = !sys.installed ? '' : sys.version === 'local' ? 'From a checkout' : ref === 'latest' ? 'Follows releases' : ref === 'main' ? 'Follows main' : ref ? 'Stays on ' + ref : '';
+  // BluePilot's fork: bp-jetlink is followed as main is
+  const follows = !sys.installed ? '' : sys.version === 'local' ? 'From a checkout' : ref === 'latest' ? 'Follows releases' : ref === 'main' || ref === 'bp-jetlink' ? 'Follows ' + ref : ref ? 'Stays on ' + ref : '';
   // BluePilot's fork: and the repository it follows
   $('ver-follows').textContent = follows && sys.repo && sys.version !== 'local' ? follows + ' · ' + sys.repo : follows;
   const check = $('ver-check');
