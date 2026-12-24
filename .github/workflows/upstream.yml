@@ -16,7 +16,8 @@ name: Upstream paths
 
 on:
   push:
-    branches: [main]
+    # BluePilot's fork: its changes are on bp-jetlink; main is zoompilot's
+    branches: [bp-jetlink]
     paths:
       - jetlink/openpilot/stock.py
       - jetlink/openpilot/interface.py

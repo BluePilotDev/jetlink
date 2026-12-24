@@ -1,8 +1,8 @@
 # Everything a v* tag produces: the macOS app, the Android app, the Linux
 # server for Jetsons and PCs, the GitHub release that carries them, and then
 # the iPhone app on TestFlight (testflight.yml).
-# A push to main builds the Linux server too and puts it on the edge
-# prerelease under fixed names, which is what `install.sh --ref main` installs,
+# A push to bp-jetlink builds the Linux server too and puts it on the edge
+# prerelease under fixed names, which is what `install.sh --ref bp-jetlink` installs,
 # unless the push changed only the comma's side (ci.yml's filter, repeated
 # here): the server is the same, so edge keeps the build it has.
 #
@@ -19,8 +19,10 @@ on:
   push:
     tags: ["v*"]
     # BluePilot's fork builds every branch's server, for install.sh --ref
-    # <branch> and the web page's version picker; zoompilot's only main's
-    branches: ["**"]
+    # <branch> and the web page's version picker; zoompilot's only main's.
+    # Not main, here the untouched copy of zoompilot's, nor the sync job's
+    # working branches
+    branches: ["**", "!main", "!sync/**", "!bpx-test/**"]
 
 concurrency:
   group: release-${{ github.ref }}
@@ -40,10 +42,10 @@ jobs:
     name: What changed
     runs-on: ubuntu-24.04
     outputs:
-      # a tag builds everything; main only what the server is built from.
+      # a tag builds everything; bp-jetlink only what the server is built from.
       # BluePilot's fork: any other branch always, since its edge-<branch>
       # prerelease may not exist yet
-      server: ${{ github.ref_type == 'tag' || steps.filter.outputs.apps == 'true' || (github.repository == 'BluePilotDev/jetlink' && github.ref != 'refs/heads/main') }}
+      server: ${{ github.ref_type == 'tag' || steps.filter.outputs.apps == 'true' || (github.repository == 'BluePilotDev/jetlink' && github.ref != 'refs/heads/bp-jetlink') }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -335,8 +337,8 @@ jobs:
   linux-server:
     name: Linux server (${{ matrix.flavor }})
     needs: changes
-    # a fork's branches have no edge prerelease to fill; BluePilotDev's each
-    # have one, zoompilot's main has edge
+    # a fork's branches have no edge prerelease to fill; each of BluePilotDev's
+    # that runs this (see `on`) has one, zoompilot's main has edge
     if: needs.changes.outputs.server == 'true' && (github.ref_type == 'tag' || (github.repository == 'zoompilot/jetlink' && github.ref == 'refs/heads/main') || github.repository == 'BluePilotDev/jetlink')
     strategy:
       fail-fast: false
@@ -448,10 +450,10 @@ jobs:
             mv "${found[0]}" "$name"
             sha256sum "$name" > "$name.sha256"
           done
-          # edge for main; BluePilot's fork: edge-<branch> for any other, with
+          # BluePilot's fork: edge for bp-jetlink, edge-<branch> for any other, with
           # anything but letters, digits, . _ - made - (install.sh's edge_tag)
           BRANCH="$GITHUB_REF_NAME"
-          if [ "$BRANCH" = main ]; then TAG=edge TITLE=Edge; else TAG="edge-$(printf '%s' "$BRANCH" | sed 's/[^A-Za-z0-9._-]/-/g')" TITLE="Edge ($BRANCH)"; fi
+          if [ "$BRANCH" = bp-jetlink ]; then TAG=edge TITLE=Edge; else TAG="edge-$(printf '%s' "$BRANCH" | sed 's/[^A-Za-z0-9._-]/-/g')" TITLE="Edge ($BRANCH)"; fi
           NOTES="Builds of $BRANCH at ${GITHUB_SHA::7}, for testing. install.sh --ref $BRANCH installs them."
           if gh release view "$TAG" >/dev/null 2>&1; then
             # the tag follows the branch
@@ -558,7 +560,8 @@ jobs:
             printf 'iPhone and iPad:\n\n[![Available on TestFlight](https://zoompilot.ai/jetlink/assets/testflight-badge.svg)](https://testflight.apple.com/join/DAsYk5sP)\n\n'
             printf 'Android 12 or later: [%s](https://github.com/%s/releases/download/%s/%s) ([how to install](https://github.com/%s/blob/%s/docs/android-app.md#install))\n\n' "$APK" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$APK" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
             printf 'Jetson or Linux PC:\n\n'
-            printf '```bash\ncurl -fsSL https://raw.githubusercontent.com/%s/main/install.sh | bash\n```\n\n' "$GITHUB_REPOSITORY"
+            # BluePilot's fork: its installer is bp-jetlink's
+            printf '```bash\ncurl -fsSL https://raw.githubusercontent.com/%s/bp-jetlink/install.sh | bash\n```\n\n' "$GITHUB_REPOSITORY"
             printf 'It picks the server build: `jetlink-server-%s-linux-aarch64` for a Jetson, `-linux-x86_64` for a PC.\n\n' "$VERSION"
             if [ "${MAC%.zip}" != "$MAC" ]; then
               printf '## Mac app is unsigned\n\n'

@@ -299,12 +299,14 @@ cp /etc/fstab /tmp/fstab.orig 2>/dev/null || : >/tmp/fstab.orig
 mkdir -p /etc/ssl/certs
 # what `curl | bash` clones: the tree under test, committed
 rm -rf /tmp/repo /tmp/releases /tmp/dev
-git init -q -b main /tmp/repo
+git init -q -b bp-jetlink /tmp/repo
 # -R, not -a: the bind-mounted tree belongs to the CI runner's user, and a repo
 # owned by someone else is "dubious ownership" to the root git below
 cp -R "$SRC/." /tmp/repo/
 git -C /tmp/repo add -A
 git -C /tmp/repo -c user.name=test -c user.email=test@example.invalid commit -qm "tree under test"
+# BluePilot's fork: main is its copy of zoompilot's, which has an installer too
+git -C /tmp/repo branch main
 # releases, as git ls-remote sees them: v0.10.0 is the highest by number, not
 # v0.9.0, and v0.11.0rc1 is a prerelease
 for t in v0.9.0 v0.10.0 v0.11.0rc1; do git -C /tmp/repo tag "$t"; done
@@ -319,7 +321,7 @@ for dir in /releases/v*; do
   git -C /tmp/repo tag "$t" "$commit"
 done
 rm -f /tmp/old-index
-# the server tarballs the fake GitHub hands out: two releases, and main's
+# the server tarballs the fake GitHub hands out: two releases, and bp-jetlink's
 # build on the edge prerelease
 make_release v0.9.0 0.9.0
 make_release v0.10.0 0.10.0
@@ -561,7 +563,14 @@ ln -sfn /tmp/repo/.git /tmp/gh/BluePilotDev/jetlink.git
 JETLINK_TEST_GITHUB=/tmp/gh FAKE_RELEASES="v0.9.0 v0.10.0 edge edge-feat-web" cli update --refs
 expect_rc 0
 check "the list is not latest, the releases newest first, then the branches built" \
-  test "$(cat "$OUT")" = "$(printf 'latest\nrelease v0.10.0\nrelease v0.9.0\nbranch feat/web\nbranch main')"
+  test "$(cat "$OUT")" = "$(printf 'latest\nrelease v0.10.0\nrelease v0.9.0\nbranch bp-jetlink\nbranch feat/web')"
+# zoompilot's edge build is its main's
+mkdir -p /tmp/gh/zoompilot
+ln -sfn /tmp/repo/.git /tmp/gh/zoompilot/jetlink.git
+JETLINK_TEST_GITHUB=/tmp/gh FAKE_RELEASES="v0.10.0 edge" cli update --refs --repo zoompilot/jetlink
+expect_rc 0
+check "zoompilot's list is not latest, its release, then main" \
+  test "$(cat "$OUT")" = "$(printf 'latest\nrelease v0.10.0\nbranch main')"
 cli update --refs --repo someone/else
 expect_rc 2
 expect_out "Not a repository this install may follow: someone/else"
@@ -991,20 +1000,20 @@ sed -i -e 's/^JETLINK_REF=.*/JETLINK_REF=main/' -e '/^JETLINK_VERSION=/d' /etc/j
 unset FAKE_LATEST
 run_installer curl '' --update
 expect_rc 0
-expect_out "Jetlink now follows releases; for development builds, use --ref main."
+expect_out "Jetlink now follows releases; for development builds, use --ref bp-jetlink."
 expect_ran "releases/latest"
 expect_ran "releases/download/v0.10.0/jetlink-server-0.10.0-linux-aarch64.tar.gz"
 expect_not_ran "0.11.0rc1"
 expect_in /etc/jetlink/install.conf "JETLINK_REF=latest"
 expect_in /etc/jetlink/install.conf "JETLINK_VERSION=v0.10.0"
 
-scenario "--ref main pins development builds from the edge prerelease, and an update keeps them"
+scenario "--ref bp-jetlink pins development builds from the edge prerelease, and an update keeps them"
 export FAKE_LATEST=v0.10.0
-run_installer curl '' --update --ref main
+run_installer curl '' --update --ref bp-jetlink
 expect_rc 0
 expect_ran "releases/download/edge/jetlink-server-edge-linux-aarch64.tar.gz"
-expect_in /etc/jetlink/install.conf "JETLINK_REF=main"
-expect_in /etc/jetlink/install.conf "JETLINK_VERSION=main"
+expect_in /etc/jetlink/install.conf "JETLINK_REF=bp-jetlink"
+expect_in /etc/jetlink/install.conf "JETLINK_VERSION=bp-jetlink"
 expect_link /opt/jetlink/current /opt/jetlink/0.11.0-dev.1
 expect_link /opt/jetlink/previous /opt/jetlink/0.10.0
 # older than the one before: gone
@@ -1014,7 +1023,84 @@ run_installer curl '' --update
 expect_rc 0
 expect_no_out "now follows releases"
 expect_ran "releases/download/edge/jetlink-server-edge-linux-aarch64.tar.gz"
+expect_in /etc/jetlink/install.conf "JETLINK_REF=bp-jetlink"
+
+scenario "BluePilot: main, saved or given, becomes bp-jetlink"
+moved="In BluePilotDev/jetlink, main is now zoompilot's; using bp-jetlink, BluePilot's development builds."
+# a main with nothing in it: whatever takes it instead of bp-jetlink fails
+git -C /tmp/repo branch -f main "$(git -C /tmp/repo -c user.name=test -c user.email=test@example.invalid commit-tree "$(git -C /tmp/repo mktree </dev/null)" -m "zoompilot's main")"
+save_main() { sed -i -e 's/^JETLINK_REF=.*/JETLINK_REF=main/' -e 's/^JETLINK_VERSION=.*/JETLINK_VERSION=main/' /etc/jetlink/install.conf; }
+expect_bp_jetlink() {
+  expect_rc 0
+  expect_out "$moved"
+  expect_ran "releases/download/edge/jetlink-server-edge-linux-aarch64.tar.gz"
+  expect_in /etc/jetlink/install.conf "JETLINK_REF=bp-jetlink"
+  expect_in /etc/jetlink/install.conf "JETLINK_VERSION=bp-jetlink"
+  : >"$FAKE_LOG"
+}
+: >"$FAKE_LOG"
+save_main
+run_installer curl '' --update
+expect_bp_jetlink
+save_main
+cli update
+expect_bp_jetlink
+run_installer curl '' --update --ref main
+expect_bp_jetlink
+cli update --ref main
+expect_bp_jetlink
+run_installer curl '' --update
+expect_rc 0
+expect_no_out "$moved"
+# from another repository, with main given either way, or saved: the installer
+# that runs is bp-jetlink's, never the one on main
+for given in "--ref main" --ref=main ""; do
+  save_main
+  sed -i 's#^JETLINK_GITHUB_REPO=.*#JETLINK_GITHUB_REPO=zoompilot/jetlink#' /etc/jetlink/install.conf
+  # shellcheck disable=SC2086
+  cli update --repo BluePilotDev/jetlink $given
+  expect_out "Getting Jetlink from BluePilotDev/jetlink (bp-jetlink)"
+  expect_bp_jetlink
+  expect_in /etc/jetlink/install.conf "JETLINK_GITHUB_REPO=BluePilotDev/jetlink"
+done
+# saved before 0.5.0, with no answer from GitHub: the branch to stay on
+save_main
+sed -i '/^JETLINK_VERSION=/d' /etc/jetlink/install.conf
+FAKE_LATEST='' JETLINK_REPO_URL=file:///nonexistent run_installer curl '' --update --dry-run
+expect_rc 0
+expect_out "Could not look up the newest release; staying on bp-jetlink."
+echo JETLINK_VERSION=main >>/etc/jetlink/install.conf
+# a setting changed keeps the server, and saves the new name
+save_main
+cli setup --set clocks=on
+expect_rc 0
+expect_in /etc/jetlink/install.conf "JETLINK_REF=bp-jetlink"
+expect_in /etc/jetlink/install.conf "JETLINK_VERSION=bp-jetlink"
+# zoompilot's main stays main
+: >"$FAKE_LOG"
+JETLINK_GITHUB_REPO=zoompilot/jetlink run_installer curl '' --update --dry-run --ref main
+expect_rc 0
+expect_no_out "$moved"
+expect_ran "zoompilot/jetlink/releases/download/edge/jetlink-server-edge-linux-aarch64.tar.gz"
+git -C /tmp/repo branch -f main bp-jetlink
+
+scenario "BluePilot: development builds stay development builds in a move to zoompilot's repository"
+run_installer curl '' --update --ref bp-jetlink
+expect_rc 0
+: >"$FAKE_LOG"
+# as zoompilot's repository is: no bp-jetlink in it
+git -C /tmp/repo branch -m bp-jetlink away
+cli update --repo zoompilot/jetlink
+expect_rc 0
+expect_out "Getting Jetlink from zoompilot/jetlink (main)"
+expect_ran "zoompilot/jetlink/releases/download/edge/jetlink-server-edge-linux-aarch64.tar.gz"
 expect_in /etc/jetlink/install.conf "JETLINK_REF=main"
+expect_in /etc/jetlink/install.conf "JETLINK_GITHUB_REPO=zoompilot/jetlink"
+git -C /tmp/repo branch -m away bp-jetlink
+cli update --repo BluePilotDev/jetlink
+expect_rc 0
+expect_in /etc/jetlink/install.conf "JETLINK_REF=bp-jetlink"
+expect_in /etc/jetlink/install.conf "JETLINK_GITHUB_REPO=BluePilotDev/jetlink"
 
 scenario "--ref vX.Y.Z pins a release; --ref latest follows them again"
 run_installer curl '' --update --ref v0.9.0
@@ -1717,6 +1803,9 @@ run_installer checkout '' --yes --ref v0.9.0
 expect_rc 1
 expect_out "--ref does nothing from a checkout"
 expect_out "curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/v0.9.0/install.sh | bash -s -- --update --ref v0.9.0"
+run_installer checkout '' --yes --ref main
+expect_rc 1
+expect_out "curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/bp-jetlink/install.sh | bash -s -- --update --ref bp-jetlink"
 expect_no_file /etc/jetlink
 
 scenario "a tarball from a tree before the native server is refused"

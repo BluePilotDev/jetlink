@@ -399,12 +399,15 @@ sudo jetlink update --repo BluePilotDev/jetlink --ref my-branch
 
 Every branch pushed to BluePilotDev/jetlink gets a ready-made server on the
 `edge-<branch>` prerelease (`/` and other characters become `-`), which
-`--ref <branch>` installs. A repository whose Jetlink has no picker
-(zoompilot's) can only be left with the `jetlink` command on the computer.
+`--ref <branch>` installs. `main`, there the untouched copy of zoompilot's,
+gets none, nor do `sync/` and `bpx-test/` branches. A repository whose Jetlink
+has no picker (zoompilot's) can only be left with the `jetlink` command on the
+computer.
 
 - The installer installs the newest release; `jetlink update` moves to the
-  next. `jetlink update --ref main` switches to development builds (the `edge`
-  prerelease).
+  next. `jetlink update --ref bp-jetlink` switches to development builds
+  (the `edge` prerelease). `--ref main`, or `main` saved by an older install,
+  means `bp-jetlink` here.
 - A fork pins the Jetlink it was tested with as its `jetlink_repo`. zoompilot's
   is a submodule: `develop` and `danger-unstable` pin a commit on `main`, and
   the `main` release carries develop's, which may lie between releases.
@@ -436,7 +439,7 @@ curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/v0.7.0/install
   cannot install a native release, so to come forward again run:
 
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/main/install.sh | bash -s -- --update --ref latest
+  curl -fsSL https://raw.githubusercontent.com/BluePilotDev/jetlink/bp-jetlink/install.sh | bash -s -- --update --ref latest
   ```
 
 <a id="faster-boot"></a>
