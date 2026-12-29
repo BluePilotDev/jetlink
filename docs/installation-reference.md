@@ -399,7 +399,7 @@ sudo jetlink update --repo BluePilotDev/jetlink --ref my-branch
 
 Every branch pushed to BluePilotDev/jetlink gets a ready-made server on the
 `edge-<branch>` prerelease (`/` and other characters become `-`), which
-`--ref <branch>` installs. `main`, there the untouched copy of zoompilot's,
+`--ref <branch>` installs. `zoompilot-main`, the untouched copy of zoompilot's `main`,
 gets none, nor do `sync/` and `bpx-test/` branches. A repository whose Jetlink
 has no picker (zoompilot's) can only be left with the `jetlink` command on the
 computer.

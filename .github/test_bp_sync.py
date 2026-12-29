@@ -98,7 +98,7 @@ def outputs(path: str) -> dict:
 
 
 class TestTarget(unittest.TestCase):
-  """A proof run under a test name can't touch bp-jetlink, main or the real pointer and resolve branches."""
+  """A proof run under a test name can't touch bp-jetlink, zoompilot-main or the real pointer and resolve branches."""
   def test_the_real_target(self):
     t = bp_sync.target("")
     self.assertEqual((t.name, t.pointer, t.resolve, t.test), ("bp-jetlink", "sync/upstream-release", "sync/resolve-bp-jetlink", False))
@@ -111,7 +111,7 @@ class TestTarget(unittest.TestCase):
       self.assertTrue(name.startswith("bpx-test/jetlink-1"), name)
 
   def test_any_other_name_is_refused(self):
-    for name in ("main", "sync/upstream-release", "sync/resolve-bp-jetlink", "bp-dev", "bpx-test/", "bpx-test/a..b", "bpx-test/a b",
+    for name in ("main", "zoompilot-main", "sync/upstream-release", "sync/resolve-bp-jetlink", "bp-dev", "bpx-test/", "bpx-test/a..b", "bpx-test/a b",
                  "bpx-test/-x", "bpx-test/x.lock", "bp-jetlink-2", "x/bpx-test/a"):
       with self.subTest(name=name):
         self.assertFalse(bp_sync.valid_target(name))
@@ -187,7 +187,7 @@ class TestNothingToDo(SyncCase):
     fake = FakeGh()
     self.assertEqual(self.sync(fake), {})
     self.assertFalse(fake.did("pr", "create") or fake.did("pr", "edit") or self.pushed or self.started_bpx(fake))
-    self.assertEqual(self.mirror_moved, [self.u])  # main still follows upstream's tip
+    self.assertEqual(self.mirror_moved, [self.u])  # zoompilot-main still follows upstream's tip
 
   def test_an_open_sync_pr_at_an_old_release_is_closed_when_bp_jetlink_has_the_release(self):
     self.i = self.r.commit([self.i, self.p], {})
@@ -516,7 +516,7 @@ class TestFacts(SyncCase):
 
 
 class TestMirror(unittest.TestCase):
-  """main only ever fast-forwards to upstream's tip."""
+  """zoompilot-main only ever fast-forwards to upstream's tip."""
   def setUp(self):
     tmp = tempfile.TemporaryDirectory()
     self.addCleanup(tmp.cleanup)
@@ -535,7 +535,7 @@ class TestMirror(unittest.TestCase):
   def test_behind_is_pushed_without_force(self):
     self.assertTrue(self.ff(self.s))
     self.assertEqual(len(self.pushes), 1)
-    self.assertEqual(self.pushes[0][-1], f"{self.u}:refs/heads/main")
+    self.assertEqual(self.pushes[0][-1], f"{self.u}:refs/heads/zoompilot-main")
     self.assertFalse(any(a.startswith(("--force", "+")) for a in self.pushes[0]))
 
   def test_level_pushes_nothing(self):
@@ -546,6 +546,41 @@ class TestMirror(unittest.TestCase):
     other = self.r.commit([self.s], {"a.py": "someone else\n"})
     self.assertFalse(self.ff(other))
     self.assertEqual(self.pushes, [])
+
+
+class TestRealPushes(unittest.TestCase):
+  """A whole sync() run between real repositories, only GitHub's API faked: what it leaves in the fork."""
+  def test_a_sync_pushes_the_copy_and_the_pointer_and_never_a_tag(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      up, fork = Repo(os.path.join(tmp, "up")), os.path.join(tmp, "fork")
+      s = up.commit([], {"a.py": "a\n"})
+      env = {**os.environ, "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+      up.git("tag", "-a", "-m", "x", "v1.0.0", s, env=env)
+      up.git("update-ref", "refs/heads/main", s)
+      subprocess.run(["git", "clone", "-q", "--bare", str(up.git.cwd), fork], check=True)
+      there = bp_sync.Git(fork)
+      there("branch", "-m", "main", "zoompilot-main")
+      there("update-ref", "refs/heads/bp-jetlink", s)
+      there("tag", "v0.10.5", s)  # a release of the fork's own
+      release = up.commit([s], {"a.py": "b\n"})
+      up.git("tag", "-a", "-m", "x", "v1.1.0", release, env=env)
+      tip = up.commit([release], {"a.py": "c\n"})
+      up.git("tag", "v1.2.0-rc1", tip)
+      up.git("update-ref", "refs/heads/main", tip)
+      work = os.path.join(tmp, "work")
+      subprocess.run(["git", "clone", "-q", "--no-checkout", "-b", "bp-jetlink", fork, work], check=True)
+      git = bp_sync.Git(work)
+      git("config", "push.followTags", "true")  # the worst case: git itself would send every annotated tag along
+      git("config", "remote.origin.tagOpt", "--tags")
+      tags = there("for-each-ref", "refs/tags")
+      with mock.patch.multiple(bp_sync, gh=FakeGh(), gh_api=lambda path, q: ("v1.1.0", True) if "releases" in path else ("", True),
+                               UPSTREAM_URL=str(up.git.cwd), push_url=lambda: fork), \
+           mock.patch.dict(os.environ, {"GITHUB_OUTPUT": os.path.join(tmp, "out"), "TARGET": "", "SYNC_ASSIGNEES": ""}):
+        self.assertEqual(bp_sync.sync(git), 0)
+      self.assertEqual(there("for-each-ref", "refs/tags"), tags)
+      heads = dict(line.split() for line in there("for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads").splitlines())
+      self.assertEqual(heads, {"bp-jetlink": s, "zoompilot-main": tip, "sync/upstream-release": release})
+      self.assertEqual(there("for-each-ref", "refs/upstream-tags"), "")
 
 
 class TestResolve(SyncCase):
@@ -686,7 +721,7 @@ class TestResolve(SyncCase):
 
 
 class TestProofRun(SyncCase):
-  """A run under a bpx-test/ name writes only branches under that name and leaves main alone."""
+  """A run under a bpx-test/ name writes only branches under that name and leaves zoompilot-main alone."""
   T = "bpx-test/jetlink"
 
   def test_a_test_run_touches_only_its_own_branches_and_not_main(self):
@@ -698,7 +733,7 @@ class TestProofRun(SyncCase):
     self.assertEqual([create[create.index(k) + 1] for k in ("--head", "--base")], [f"{self.T}-release", self.T])
     self.assertEqual(out["head"], self.p)
     for c in fake.calls:  # no call names a real branch
-      self.assertFalse({"bp-jetlink", "main", "sync/upstream-release", "sync/resolve-bp-jetlink"} & set(c), c)
+      self.assertFalse({"bp-jetlink", "zoompilot-main", "sync/upstream-release", "sync/resolve-bp-jetlink"} & set(c), c)
 
   def test_a_test_runs_conflict_points_at_its_own_resolve_branch(self):
     self.conflict()
@@ -771,8 +806,8 @@ class TestRequest(unittest.TestCase):
                                ("@bluepilot-sync review please", "admin", {}),
                                ("@bluepilot-sync review", "admin", {"isCrossRepository": True}),
                                ("@bluepilot-sync review", "admin", {"headRefName": "feature"}),
-                               ("@bluepilot-sync review", "admin", {"headRefName": "main"}),
-                               ("@bluepilot-sync review", "admin", {"baseRefName": "main"}),
+                               ("@bluepilot-sync review", "admin", {"headRefName": "zoompilot-main"}),
+                               ("@bluepilot-sync review", "admin", {"baseRefName": "zoompilot-main"}),
                                ("@bluepilot-sync review", "admin", {"baseRefName": "bpx-test/p"}),  # the real pointer into a test base
                                ("@bluepilot-sync review", "admin", {"state": "MERGED"})):
       with self.subTest(body=body, perm=perm, change=change):
@@ -787,7 +822,7 @@ class TestRequest(unittest.TestCase):
     self.assertFalse(bp_sync.opened_allowed({**pr, "head": {**pr["head"], "repo": None}}))  # a deleted fork
     self.assertFalse(bp_sync.opened_allowed({**pr, "head": {**pr["head"], "ref": "feature"}}))
     self.assertFalse(bp_sync.opened_allowed({**pr, "head": {**pr["head"], "ref": "sync/upstream-release"}}))
-    self.assertFalse(bp_sync.opened_allowed({**pr, "base": {"ref": "main"}}))
+    self.assertFalse(bp_sync.opened_allowed({**pr, "base": {"ref": "zoompilot-main"}}))
 
 
 class TestRequestJob(unittest.TestCase):
@@ -1189,7 +1224,7 @@ class TestMergeStep(unittest.TestCase):
     self.assertEqual(self.since, ["2026-12-17T10:00:00Z"])
 
   def test_a_resolve_fork_or_other_pr_is_never_merged(self):
-    for change in ({"headRefName": "sync/resolve-bp-jetlink"}, {"isCrossRepository": True}, {"headRefName": "main"},
+    for change in ({"headRefName": "sync/resolve-bp-jetlink"}, {"isCrossRepository": True}, {"headRefName": "zoompilot-main"},
                    {"baseRefName": "bpx-test/p"}):
       with self.subTest(change=change), self.assertRaises(SystemExit):
         self.merge(self.GOOD, view={**self.VIEW, **change})
@@ -1262,7 +1297,7 @@ class TestWaitChecks(unittest.TestCase):
     self.assertEqual(self.wait([failed_before, self.green(2, started=self.AFTER)], since=since), "pass")
 
   def test_the_push_run_on_main_does_not_count(self):
-    for branch in ("main", self.MINE):  # nor a push run on the PR's own branch
+    for branch in ("zoompilot-main", self.MINE):  # nor a push run on the PR's own branch
       push = run(2, branch, job(self.LINT, "failure"), event="push")
       self.assertEqual(self.wait([self.green(), push]), "pass")
 

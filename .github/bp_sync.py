@@ -2,7 +2,7 @@
 """The JetLink fork's upstream sync (BluePilotDev/bluepilot#312).
 The flow every BluePilot sync follows: https://github.com/BluePilotDev/bluepilot/blob/bp-dev/docs/contributing/syncs.md
 
-`main` is a copy of zoompilot/jetlink `main`: each run fast-forwards it, never force-pushes it. `bp-jetlink` takes upstream's
+`zoompilot-main` is a copy of zoompilot/jetlink `main`: each run fast-forwards it, never force-pushes it. `bp-jetlink` takes upstream's
 releases, not its tip: the job points its own branch `sync/upstream-release` at the latest release's commit and keeps one sync PR
 open from it into `bp-jetlink`, so `bp-jetlink` never gets a commit past that release and never moves back to an older one. A
 clean sync merges itself on green (a merge commit) unless held, then starts `bpx sync` in BluePilotDev/bluepilot. A conflict
@@ -24,7 +24,9 @@ from urllib.parse import quote
 REPO = os.environ.get("GITHUB_REPOSITORY", "BluePilotDev/jetlink")
 UPSTREAM = "zoompilot/jetlink"
 UPSTREAM_URL = f"https://github.com/{UPSTREAM}.git"
-MIRROR, INTEGRATION = "main", "bp-jetlink"
+# the copy isn't named main, and no push here ever carries a tag: zoompilot's release.yml comes with its commits, and starts on a
+# push to a branch named main or to a v* tag
+MIRROR, INTEGRATION = "zoompilot-main", "bp-jetlink"
 BPX_REPO, BPX_PIN = "BluePilotDev/bluepilot", "jetlink_repo"  # full BluePilot, and its submodule that pins bp-jetlink
 RELEASE_TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")  # never `edge`, the prerelease that follows upstream's tip, nor a v1.2.3-rc1
 TEST_PREFIX = "bpx-test/"
@@ -52,7 +54,7 @@ INCOMPLETE = ("_This review was given a truncated diff or not every file (its ta
 @dataclass(frozen=True)
 class Target:
   """The branch a run syncs into, and the two branches it writes besides it. A proof run under a bpx-test/ name derives all
-  of them from that name, so it can't touch bp-jetlink, main or the real pointer and resolve branches."""
+  of them from that name, so it can't touch bp-jetlink, zoompilot-main or the real pointer and resolve branches."""
   name: str
 
   @property
@@ -435,7 +437,7 @@ def push_url() -> str:
 
 def push_branch(git: Git, branch: str, commit: str, old: str | None) -> None:
   """Point a job-owned branch at a commit; the lease refuses if anyone pushed to it since it was read."""
-  git("push", "-q", "--no-verify", f"--force-with-lease=refs/heads/{branch}:{old or ''}", push_url(), f"{commit}:refs/heads/{branch}")
+  git("push", "-q", "--no-verify", "--no-follow-tags", f"--force-with-lease=refs/heads/{branch}:{old or ''}", push_url(), f"{commit}:refs/heads/{branch}")
 
 
 def output(**values: object) -> None:
@@ -606,7 +608,7 @@ def wait_checks(pr: str, head: str, minutes: int = 50, since: str = "") -> str:
 
 
 def fast_forward_mirror(git: Git, up: str) -> bool:
-  """Move main to upstream's tip, or fail loudly and say no. The job never force-pushes it."""
+  """Move zoompilot-main to upstream's tip, or fail loudly and say no. The job never force-pushes it."""
   mirror = remote_branch(git, MIRROR)
   if mirror == up:
     return True
@@ -615,13 +617,13 @@ def fast_forward_mirror(git: Git, up: str) -> bool:
           + git("log", "--format=%h %ad %an | %s", "--date=short", f"{up}..{mirror}")
           + f"\nFix {MIRROR} by hand (it may only ever equal upstream), then run the job again.")
     return False
-  git("push", "-q", "--no-verify", push_url(), f"{up}:refs/heads/{MIRROR}")
+  git("push", "-q", "--no-verify", "--no-follow-tags", push_url(), f"{up}:refs/heads/{MIRROR}")
   return True
 
 
 def sync(git: Git | None = None) -> int:
-  """The scheduled run: fast-forward main, point the job's branch at the release and keep the sync PR current, ask for a review,
-  and hand the sync PR to the merge step when the job may merge it. A proof run (TARGET) leaves main alone."""
+  """The scheduled run: fast-forward zoompilot-main, point the job's branch at the release and keep the sync PR current, ask for a review,
+  and hand the sync PR to the merge step when the job may merge it. A proof run (TARGET) leaves zoompilot-main alone."""
   git = git or Git(".")
   t = target(os.environ.get("TARGET", ""))
   integration = remote_branch(git, t.name)

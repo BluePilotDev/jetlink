@@ -75,7 +75,7 @@ load() {
 
 # BluePilot's fork: the branch a repository's (owner/name) development builds
 # come from, as install.sh's EDGE_BRANCH: bp-jetlink in BluePilotDev/jetlink,
-# whose main is the untouched copy of zoompilot's, and main in any other
+# which has no main, and main in any other
 edge_branch() {
   if grep -qixF -- "$DEFAULT_GITHUB_REPO" <<<"$1"; then echo bp-jetlink; else echo main; fi
 }

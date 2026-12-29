@@ -305,7 +305,7 @@ git init -q -b bp-jetlink /tmp/repo
 cp -R "$SRC/." /tmp/repo/
 git -C /tmp/repo add -A
 git -C /tmp/repo -c user.name=test -c user.email=test@example.invalid commit -qm "tree under test"
-# BluePilot's fork: main is its copy of zoompilot's, which has an installer too
+# main is zoompilot's, whose repository this one also stands in for (BluePilot's fork has none)
 git -C /tmp/repo branch main
 # releases, as git ls-remote sees them: v0.10.0 is the highest by number, not
 # v0.9.0, and v0.11.0rc1 is a prerelease
@@ -1026,7 +1026,7 @@ expect_ran "releases/download/edge/jetlink-server-edge-linux-aarch64.tar.gz"
 expect_in /etc/jetlink/install.conf "JETLINK_REF=bp-jetlink"
 
 scenario "BluePilot: main, saved or given, becomes bp-jetlink"
-moved="In BluePilotDev/jetlink, main is now zoompilot's; using bp-jetlink, BluePilot's development builds."
+moved="In BluePilotDev/jetlink, main is now bp-jetlink; using BluePilot's development builds."
 # a main with nothing in it: whatever takes it instead of bp-jetlink fails
 git -C /tmp/repo branch -f main "$(git -C /tmp/repo -c user.name=test -c user.email=test@example.invalid commit-tree "$(git -C /tmp/repo mktree </dev/null)" -m "zoompilot's main")"
 save_main() { sed -i -e 's/^JETLINK_REF=.*/JETLINK_REF=main/' -e 's/^JETLINK_VERSION=.*/JETLINK_VERSION=main/' /etc/jetlink/install.conf; }

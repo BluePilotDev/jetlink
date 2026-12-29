@@ -1,27 +1,28 @@
 # The JetLink fork's upstream sync (spec: BluePilotDev/bluepilot#312; the flow every BluePilot sync follows:
-# https://github.com/BluePilotDev/bluepilot/blob/bp-dev/docs/contributing/syncs.md). Fast-forwards `main` to zoompilot/jetlink
+# https://github.com/BluePilotDev/bluepilot/blob/bp-dev/docs/contributing/syncs.md). Fast-forwards `zoompilot-main` to zoompilot/jetlink
 # `main`, and brings zoompilot's latest release (the highest published vX.Y.Z, never the `edge` prerelease or upstream's tip)
 # into `bp-jetlink`: the job points its own branch `sync/upstream-release` at the release's commit and keeps one sync PR open
 # from it. A clean sync merges itself (a merge commit) once `Python lint`, `Python tests on Linux (3.12)` and `Installer and host
 # scripts` pass, unless the review's first line is "Do not merge", the review is missing or incomplete while files overlap, or a
 # required check failed or was canceled (`sync-hold`); then it starts `bpx sync` in BluePilotDev/bluepilot. A conflict waits for
 # a maintainer, who pushes a resolve to `sync/resolve-bp-jetlink` and opens a resolve PR (`sync-conflict`): the job reviews it
-# once and never merges it. It never force-pushes `main`. The logic is in .github/bp_sync.py, tested by .github/test_bp_sync.py
+# once and never merges it. It never force-pushes `zoompilot-main`. The logic is in .github/bp_sync.py, tested by .github/test_bp_sync.py
 # (run by bp-sync-tests.yml).
 #
-# The job's branches publish nothing. A push runs the pushed commit's own release.yml: zoompilot's copy (on `main` and the
-# pointer) only runs for `main` and fills its edge prerelease only in zoompilot/jetlink; bp-jetlink's copy (on a resolve or a
-# bpx-test/ branch) skips `main`, `sync/**` and `bpx-test/**`.
+# The job's branches publish nothing. A push runs the pushed commit's own release.yml, and zoompilot's starts on a push to a
+# branch named `main` or to a `v*` tag, in any repo. So the copy of zoompilot's `main` is named `zoompilot-main` here, and the
+# job never pushes a tag: a zoompilot tag would run zoompilot's release and publish it as the fork's. bp-jetlink's own
+# release.yml (on a resolve or a bpx-test/ branch) skips `zoompilot-main`, `sync/**` and `bpx-test/**`.
 #
 # A run by hand can name a `bpx-test/` branch as its target for a proof run: every branch it writes is named after that target,
-# it leaves `main` alone and it starts nothing in BluePilotDev/bluepilot.
+# it leaves `zoompilot-main` alone and it starts nothing in BluePilotDev/bluepilot.
 #
 # A comment `@bluepilot-sync review` on the sync PR or a resolve PR, from someone with write access, posts a fresh review of
 # the PR as it stands, and a resolve PR gets one review when it is opened. Neither ever merges, and neither checks out or runs
 # the PR's code: a comment runs the default branch's copy of this file, an opened PR its base branch's copy, and both check out
 # that branch's .github only. Three jobs, so the review (a model reading upstream diffs) never shares a runner with the App's
 # write token:
-#   sync   - App token: `main`, the pointer branch, the PRs; or the checks on a review request. Never runs the model. Starts
+#   sync   - App token: `zoompilot-main`, the pointer branch, the PRs; or the checks on a review request. Never runs the model. Starts
 #            bpx sync when bp-dev lacks a release `bp-jetlink` has, after a hand merge say (a second App token, for BluePilotDev/bluepilot).
 #   review - the review token only, no App token: bp_sync.py puts every diff in the prompt, and the model gets no tools at
 #            all, so it can read nothing on the runner (the token included). It writes the review text and whether its
@@ -86,7 +87,7 @@ jobs:
     # a target a run may not name fails the run before any App token exists
     - name: Check the target
       run: python3 -I .github/bp_sync.py target
-    # GITHUB_TOKEN can't be used: pushes and PRs made with it don't start CI. The bluepilot-sync App can push `main` (only
+    # GITHUB_TOKEN can't be used: pushes and PRs made with it don't start CI. The bluepilot-sync App can push `zoompilot-main` (only
     # it may) and its PRs run CI normally.
     - uses: actions/create-github-app-token@v2
       id: app
