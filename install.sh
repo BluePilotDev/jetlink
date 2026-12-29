@@ -45,7 +45,7 @@ set_repo() {
   API_URL=https://api.github.com/repos/$GITHUB_REPO
   RELEASES_URL=https://github.com/$GITHUB_REPO/releases/download
   # BluePilot's fork: the branch development builds come from: bp-jetlink here,
-  # where main is the untouched copy of zoompilot's; main in any other repository
+  # which has no main (zoompilot's is copied as zoompilot-main); main in any other repository
   if grep -qixF -- "$DEFAULT_GITHUB_REPO" <<<"$GITHUB_REPO"; then EDGE_BRANCH=bp-jetlink; else EDGE_BRANCH=main; fi
 }
 set_repo "$DEFAULT_GITHUB_REPO"
@@ -798,7 +798,7 @@ choose_ref() {
   if [ "${OPT_REF:-$REF}" = main ] && [ -n "$OPT_REF$RESOLVED" ] && [ "$EDGE_BRANCH" != main ]; then
     if [ -n "$OPT_REF" ]; then OPT_REF=$EDGE_BRANCH; else REF=$EDGE_BRANCH; fi
     if [ "$SOURCE" != local ]; then
-      note "In $GITHUB_REPO, main is now zoompilot's; using $EDGE_BRANCH, BluePilot's development builds."
+      note "In $GITHUB_REPO, main is now $EDGE_BRANCH; using BluePilot's development builds."
     fi
   fi
   if [ "$RESOLVED" = main ]; then RESOLVED=$EDGE_BRANCH; fi

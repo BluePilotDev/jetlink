@@ -20,9 +20,9 @@ on:
     tags: ["v*"]
     # BluePilot's fork builds every branch's server, for install.sh --ref
     # <branch> and the web page's version picker; zoompilot's only main's.
-    # Not main, here the untouched copy of zoompilot's, nor the sync job's
+    # Not zoompilot-main, the untouched copy of zoompilot's main, nor the sync job's
     # working branches
-    branches: ["**", "!main", "!sync/**", "!bpx-test/**"]
+    branches: ["**", "!zoompilot-main", "!sync/**", "!bpx-test/**"]
 
 concurrency:
   group: release-${{ github.ref }}
