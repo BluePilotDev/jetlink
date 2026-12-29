@@ -130,6 +130,13 @@ class TestIsolated(unittest.TestCase):
     self.assertEqual(runs, ["python3 -I .github/bp_sync.py"] * 5)
 
 
+class TestFinishJob(unittest.TestCase):
+  def test_the_merge_step_has_the_history_it_compares(self):
+    """A shallow checkout would hide which release contains which."""
+    finish = (SCRIPT.parent / "workflows" / "upstream-sync.yml").read_text().split("\n  finish:\n")[1]
+    self.assertRegex(finish, r"actions/checkout@v\d+\n      with:\n        fetch-depth: 0\n        filter: blob:none\n")
+
+
 class SyncCase(unittest.TestCase):
   NOW = "2026-12-21T10:00:00Z"
 
@@ -229,14 +236,35 @@ class TestNothingToDo(SyncCase):
     self.assertTrue(fake.did("pr", "close", "5"))
     self.assertFalse(self.pushed or fake.did("pr", "create") or fake.did("pr", "edit"))
 
-  def test_a_contained_tag_without_a_published_release_does_not_stop_the_sync(self):
-    tagged = self.r.commit([self.s], {"other.py": "tagged v3.0.0, never released\n"})
-    self.git("update-ref", "refs/tags/v3.0.0", tagged)
-    self.i = self.r.commit([self.i, tagged], {})
+  def test_a_release_built_on_a_newer_tag_that_was_pulled_syncs(self):
+    pulled = self.r.commit([self.s], {"other.py": "tagged v3.0.0, then pulled\n"})
+    self.git("update-ref", "refs/tags/v3.0.0", pulled)
+    self.i = self.r.commit([self.i, pulled], {})
+    self.p = self.u = self.r.commit([pulled], {"up.py": "released later, as v1.1.0\n"})
     fake = FakeGh(open_prs={"sync/upstream-release": "5"})
     self.assertEqual(self.sync(fake, pointer=self.p)["head"], self.p)
     self.assertFalse(fake.did("pr", "close", "5", "-R", bp_sync.REPO, "--comment"))  # closed for good (a reopen says nothing)
-    self.assertIn("| Release | v1.0.0 (", self.body(fake))  # nor is it named as the release bp-jetlink has
+    self.assertIn("| Release | v1.0.0 (", self.body(fake))  # the pulled tag isn't named as the release bp-jetlink has
+
+  def test_an_older_unpublished_tag_does_not_matter(self):
+    tagged = self.r.commit([self.s], {"other.py": "v1.0.5, never released\n"})
+    self.git("update-ref", "refs/tags/v1.0.5", tagged)
+    self.i = self.r.commit([self.i, tagged], {})
+    self.assertEqual(self.sync(FakeGh())["head"], self.p)
+
+  def test_an_older_release_from_another_line_stops_the_run_and_touches_nothing(self):
+    # bp-jetlink took v2.0.0; upstream withdrew it, and its latest is v1.1.0, which bp-jetlink doesn't have and v2.0.0 isn't in
+    newer = self.r.commit([self.s], {"up.py": "2.0\n"})
+    self.git("update-ref", "refs/tags/v2.0.0", newer)
+    self.i = self.r.commit([self.i, newer], {})
+    for prs in ({"sync/upstream-release": "5"}, {}):
+      with self.subTest(prs=prs):
+        fake = FakeGh(open_prs=prs)
+        with self.assertRaises(SystemExit) as stop:
+          self.sync(fake, pointer=newer)
+        self.assertRegex(str(stop.exception.code), r"^::error::bp-jetlink has v2\.0\.0, .*v1\.1\.0.*a maintainer decides by hand")
+        self.assertEqual((self.pushed, fake.did("pr"), outputs(self.out)), ([], [], {}))
+        self.assertFalse(self.started_bpx(fake))
 
   def test_the_forks_own_release_tag_is_not_read_as_upstreams(self):
     fork = os.path.join(os.path.dirname(self.out), "fork")
@@ -244,7 +272,7 @@ class TestNothingToDo(SyncCase):
     git = bp_sync.Git(fork)
     git("update-ref", "refs/tags/v9.0.0", self.i)
     with mock.patch.multiple(bp_sync, UPSTREAM_URL=str(self.git.cwd), published_releases=lambda: ["v1.0.0", "v9.0.0"]):
-      self.assertEqual(bp_sync.contained_release(git, self.i), "v1.0.0")
+      self.assertEqual(bp_sync.contained_tags(git, self.i), ["v1.0.0"])
 
 
 class TestLatestRelease(unittest.TestCase):
@@ -648,6 +676,19 @@ class TestRealRepos(unittest.TestCase):
     self.assertEqual(self.heads(), {"bp-jetlink": self.s, "zoompilot-main": self.tip, "sync/upstream-release": self.release})
     self.assertEqual(self.fork("for-each-ref", "refs/tags"), tags)
     self.assertEqual(self.fork("for-each-ref", "refs/upstream-tags"), "")
+
+  def test_the_merge_step_reads_the_lines_from_the_real_history(self):
+    """merge() right after a tag for a newer line appeared on what bp-jetlink has: the sync step could not have seen it."""
+    newer = self.up.commit([self.s], {"b.py": "2.0\n"})
+    self.fork("fetch", "-q", str(self.up.git.cwd), newer)
+    self.fork("update-ref", "refs/heads/bp-jetlink", newer)
+    self.git("fetch", "-q", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*")
+    latest = bp_sync.Release("v1.1.0", self.release)
+    with mock.patch.object(bp_sync, "UPSTREAM_URL", str(self.up.git.cwd)):
+      self.assertEqual(bp_sync.newer_line(self.git, bp_sync.contained_tags(self.git, newer), latest), "")
+      self.up.git("tag", "v2.0.0", newer)
+      self.git("fetch", "-q", "--no-tags", str(self.up.git.cwd), self.release)
+      self.assertEqual(bp_sync.newer_line(self.git, bp_sync.contained_tags(self.git, newer), latest), "v2.0.0")
 
   def test_the_pointer_moves_on_from_an_older_release(self):
     self.fork("update-ref", "refs/heads/sync/upstream-release", self.s)
@@ -1234,20 +1275,22 @@ class TestMergeStep(unittest.TestCase):
 
   def merge(self, review: str | None, overlap: str = "", view: dict | None = None, checks: str = "pass", after: str | None = "same",
             tip: str = "b" * 40, resolve: str = "", labels=(), record: tuple | None = ("a" * 40, "b" * 40, ""), release: str = "a" * 40,
-            target: str = "", comments=None, unreadable: str = "") -> FakeGh:
+            target: str = "", comments=None, unreadable: str = "", ahead_of_latest: str = "") -> FakeGh:
     """review: before the wait; after: the review read once the checks passed ("same" = unchanged). tip / resolve / release: what
     GitHub says right before the merge (the target's head, the resolve branch's head or "" for none, the release). record: the
-    body's checks record. unreadable: the branch whose ref GitHub fails to give."""
+    body's checks record. unreadable: the branch whose ref GitHub fails to give.
+    ahead_of_latest: a newer release from another line that the target has."""
     t = bp_sync.target(target)
     fake = FakeGh(view=view or {**self.VIEW, "headRefName": t.pointer, "baseRefName": t.name}, labels=labels, comments={"5": comments or []},
                   body=f"body\n\n{bp_sync.checks_mark(*record)}\n" if record else "body")
-    self.since = []
+    self.since, self.last = [], fake
     reviews = iter([review, review if after == "same" else after])
     refs = {f"repos/{bp_sync.REPO}/git/ref/heads/{t.name}": tip, f"repos/{bp_sync.REPO}/git/ref/heads/{t.resolve}": resolve}
     env = {"PR": "5", "HEAD": "a" * 40, "INTEGRATION": "b" * 40, "OVERLAP": overlap, "SYNC_ASSIGNEES": "alice", "TARGET": target,
            "BPX_TOKEN": "bpx-tok"}
     with mock.patch.multiple(bp_sync, gh=fake, review_of=lambda *a: next(reviews),
                              latest_release=lambda: bp_sync.Release("v1.1.0", release) if release else None,
+                             contained_tags=lambda g, c: [], newer_line=lambda g, tags, latest: ahead_of_latest,
                              wait_checks=lambda pr, head, since="": self.since.append(since) or checks,
                              gh_api=lambda path, q: ("", False) if unreadable and path.endswith(f"/{unreadable}") else (refs[path], True)), \
          mock.patch.dict(os.environ, env):
@@ -1333,6 +1376,12 @@ class TestMergeStep(unittest.TestCase):
     for branch in ("bp-jetlink", "sync/resolve-bp-jetlink"):  # an unread resolve branch may well exist
       with self.subTest(branch=branch):
         self.assertFalse(self.merge(self.GOOD, unreadable=branch).did("pr", "merge"))
+
+  def test_an_older_release_from_another_line_is_never_merged_and_fails_the_run(self):
+    with self.assertRaises(SystemExit) as stop:
+      self.merge(self.GOOD, ahead_of_latest="v2.0.0")
+    self.assertRegex(str(stop.exception.code), r"^::error::bp-jetlink has v2\.0\.0, .*v1\.1\.0")
+    self.assertFalse(self.last.did("pr", "merge") or self.last.did("pr", "close") or self.last.did("pr", "comment") or self.last.did(*self.DISPATCH))
 
   def test_checks_not_recorded_for_this_head_and_base_never_merge(self):
     for record in (None, ("a" * 40, "c" * 40, ""), ("c" * 40, "b" * 40, "")):

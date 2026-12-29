@@ -186,8 +186,11 @@ jobs:
         owner: BluePilotDev
         repositories: bluepilot
         permission-contents: write  # all a repository_dispatch needs
+    # with the history (no file contents): the merge step compares which release contains which
     - uses: actions/checkout@v7
       with:
+        fetch-depth: 0
+        filter: blob:none
         sparse-checkout: .github
         persist-credentials: false
     # a failure to post the review never fails the job: the merge step then finds no review and holds a PR with overlap

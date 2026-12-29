@@ -425,12 +425,25 @@ def latest_release() -> Release | None:
   return Release(tag, commit) if SHA.fullmatch(commit) else None
 
 
-def contained_release(git: Git, commit: str) -> str:
-  """The newest of upstream's published releases that `commit` contains, "" for none; a tag alone is no release. Read from
-  upstream's tags, kept apart from this repo's own: the fork has releases of its own (v0.10.5)."""
+def contained_tags(git: Git, commit: str) -> list[str]:
+  """Upstream's version tags that `commit` contains, published as a release or not. Read from upstream and kept apart from this
+  repo's own tags: the fork has releases of its own (v0.10.5)."""
   git("fetch", "-q", "--no-tags", UPSTREAM_URL, "+refs/tags/v*:refs/upstream-tags/v*")
-  contained = git("for-each-ref", "--merged", commit, "--format=%(refname:lstrip=2)", "refs/upstream-tags").split()
-  return newest([tag for tag in published_releases() if tag in contained])
+  return [tag for tag in git("for-each-ref", "--merged", commit, "--format=%(refname:lstrip=2)", "refs/upstream-tags").split() if version(tag)]
+
+
+def newer_line(git: Git, tags: list[str], latest: Release) -> str:
+  """The newest version tag the target has, when it is newer than the latest release and not in that release's history: upstream
+  withdrew it, and its latest release is from an older line. Merging that would go back. "" otherwise."""
+  top = newest(tags)
+  # a failed look at the history counts as another line: it stops the run
+  return top if version(top) > version(latest.tag) and not git.is_ancestor(f"refs/upstream-tags/{top}", latest.commit) else ""
+
+
+def stop_older_line(t: Target, top: str, latest: Release) -> None:
+  if top:
+    sys.exit(f"::error::{t.name} has {top}, which is newer than {UPSTREAM}'s latest published release {latest.tag} and not in its history, so "
+             f"the job won't merge {latest.tag}: a maintainer decides by hand")
 
 
 def bpx_pin() -> str:
@@ -661,7 +674,10 @@ def sync(git: Git | None = None) -> int:
           "latest release, and this PR's head is not it. Don't merge it by hand.")
     return 0
 
-  current = contained_release(git, integration)
+  tags = contained_tags(git, integration)
+  stop_older_line(t, newer_line(git, tags, latest), latest)  # before anything is pushed or any PR is touched
+  published = published_releases()
+  current = newest([tag for tag in tags if tag in published])
   old = remote_branch(git, t.pointer)
   started = now()  # before the push and the PR's open: only check runs from then on count
   if old != release:
@@ -927,6 +943,8 @@ def merge() -> int:
     print(f"::notice::#{pr} not merged: {t.name} moved, {t.resolve} appeared or the release moved since the sync step (or reading them "
            "failed); the next run redoes it")
     return 0
+  git = Git(".")
+  stop_older_line(t, newer_line(git, contained_tags(git, integration), latest), latest)
   # the job's own message: GitHub's default would add co-authors. Only the head the table describes.
   gh("pr", "merge", pr, "-R", REPO, "--merge", "--match-head-commit", head,
      "--subject", f"Merge JetLink {latest.tag} into {t.name} (#{pr})",
