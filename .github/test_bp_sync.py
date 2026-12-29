@@ -438,7 +438,30 @@ class TestFacts(SyncCase):
   def test_the_releases_their_commits_the_count_and_the_compare(self):
     body, _ = self.release({"up.py": "2\n"})
     self.assertIn(f"| Release | v1.0.0 (`{self.s[:8]}`) → v1.1.0 (`{self.p[:8]}`), 1 commit |", body)
-    self.assertIn("https://github.com/zoompilot/jetlink/compare/v1.0.0...v1.1.0", body)
+    self.assertIn(f"https://github.com/zoompilot/jetlink/compare/{self.s}...v1.1.0", body)
+
+  def test_the_count_the_list_and_the_compare_cover_the_same_commits(self):
+    # bp-jetlink has one commit past v1.0.0, as it has past v0.11.0: the compare starts there too, not at the tag
+    past = self.r.commit([self.s], {"docs.md": "past v1.0.0\n"})
+    self.i = self.r.commit([self.i, past], {})
+    self.p = self.u = self.r.commit([past], {"up.py": "up\n"})
+    fake = FakeGh()
+    self.sync(fake)
+    body = self.body(fake)
+    self.assertIn(f"compare/{past}...v1.1.0", body)
+    self.assertRegex(body, r"\| Release \| v1\.0\.0 .*, 1 commit \|")
+    self.assertEqual(self.git("rev-list", "--count", f"{past}..{self.p}"), "1")
+    self.assertNotIn(past[:7], body.split("### Upstream commits")[1])
+
+  def test_a_release_that_is_not_on_upstreams_main_is_said(self):
+    line = "The release's commit is not on upstream's `main`."
+    body, _ = self.release({"up.py": "2\n"})
+    self.assertNotIn(line, body)
+    self.u = self.r.commit([self.s], {"up.py": "main went another way\n"})
+    fake = FakeGh()
+    self.sync(fake)
+    self.assertEqual(self.body(fake).count(line), 1)
+    self.assertNotIn("past the release; those wait", self.body(fake))
 
   def test_a_changed_protocol_is_said_first_and_does_not_hold(self):
     body, out = self.release({"jetlink/protocol.py": "MAGIC = 1\nVERSION = 4\n"})
@@ -1430,6 +1453,15 @@ class TestBody(unittest.TestCase):
     self.assertIn("- `jetlink/@someone.c`", text)
     self.assertIn("- `python/@team/x.py`", text)
     self.assertEqual(re.findall(r"(?<!`jetlink/)(?<!`python/)@(?:someone|team)", text), [])
+
+  def test_long_file_lists_are_cut_so_the_body_fits(self):
+    files = [f"some/longer/directory/than/usual/file_{n:03}.swift" for n in range(800)]
+    text = self.body(conflicts=files, overlap=files, reaches=files, unread=files, workflows=files, commits=["aaaaaaa " + "s" * 80] * 200, total=300)
+    self.assertLess(len(text), 65_536)  # GitHub's limit
+    self.assertEqual(text.count("- …and 750 more"), 5)
+    self.assertIn(files[49], text)
+    self.assertNotIn(files[50], text)
+    self.assertNotIn("- …and", self.body(conflicts=files[:50]))
 
   def test_an_unusual_file_name_is_counted_not_printed(self):
     bad = "a`b\n@someone ## x.c"

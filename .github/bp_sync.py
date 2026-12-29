@@ -271,6 +271,7 @@ class Summary:
   unread: list[str] = field(default_factory=list)  # changed files the scan for those could not read
   workflows: list[str] = field(default_factory=list)  # changed files under .github/
   ahead: int = 0  # upstream main commits past the release: they wait for the next release
+  on_main: bool = True  # the release's commit is on upstream's main (a fix can be released from another branch)
   resolve_pr: str = ""  # the open resolve PR
   hand: bool = False  # the resolve branch exists (every resolve here is a person's)
   behind: int = 0
@@ -278,12 +279,13 @@ class Summary:
   merge: bool = False  # the job merges this PR on green
 
 
-def listed(files: list[str]) -> list[str]:
+def listed(files: list[str], most: int = 50) -> list[str]:
   """File names come from upstream: each as code, so an @ in one never renders as a mention; one that isn't plain (a backtick
-  or a line break could end the code) is only counted."""
-  odd = sum(not plain_name(f) for f in files)
-  return [f"- `{f}`" for f in files if plain_name(f)] + ([f"- {count(odd)} with {'an unusual name' if odd == 1 else 'unusual names'}, not shown"]
-                                                        if odd else [])
+  or a line break could end the code) is only counted. A long list is cut: GitHub takes no body over 65,536 characters."""
+  plain = [f"- `{f}`" for f in files if plain_name(f)]
+  odd = len(files) - len(plain)
+  return [*plain[:most], *([f"- …and {len(plain) - most} more"] if len(plain) > most else []),
+          *([f"- {count(odd)} with {'an unusual name' if odd == 1 else 'unusual names'}, not shown"] if odd else [])]
 
 
 def pr_body(s: Summary, t: Target) -> str:
@@ -296,10 +298,9 @@ def pr_body(s: Summary, t: Target) -> str:
   known = ours is not None and theirs is not None
   shown = " → ".join("unreadable" if v is None else str(v) for v in s.protocol)
   old = f"{s.old.tag} (`{s.old.commit[:8]}`)" if s.old else "none"
-  since = s.old.tag if s.old else s.base
   scan = [f"{count(len(files))}{what}, listed below" for files, what in ((s.reaches, ""), (s.unread, " could not be read")) if files]
   rows += [f"| | Release | {old} → {s.release.tag} (`{s.release.commit[:8]}`), {commits(s.total)} |",
-           f"| | Compare | https://github.com/{UPSTREAM}/compare/{since}...{s.release.tag} |",
+           f"| | Compare | https://github.com/{UPSTREAM}/compare/{s.base}...{s.release.tag} |",
            f"| ⚠️ | Link protocol | {shown}: check `VERSION` in `{PROTOCOL}` |" if not known else
            f"| ✅ | Link protocol | {ours} on both sides |" if ours == theirs else f"| ⚠️ | Link protocol | **PROTOCOL CHANGED**: {shown} |",
            f"| ⚠️ | Runs as root or reaches the network | {'; '.join(scan)} |"
@@ -332,7 +333,8 @@ def pr_body(s: Summary, t: Target) -> str:
            "git commit", f"git push origin {t.resolve}  # then open a PR from it into {t.name}", "```"]
   more = [f"…and {s.total - len(s.commits)} more"] if s.total > len(s.commits) else []
   fence = "`" * max(3, 1 + max((len(run) for c in s.commits for run in re.findall("`+", c)), default=0))  # outgrows any backticks in them
-  ahead = (f" Upstream's `main` is {commits(s.ahead)} past the release; those wait for the next release." if s.ahead else "")
+  ahead = (" The release's commit is not on upstream's `main`." if not s.on_main else
+           f" Upstream's `main` is {commits(s.ahead)} past the release; those wait for the next release." if s.ahead else "")
   return "\n".join([
     *([(f"⚠️ **PROTOCOL CHANGED**: {shown}. A host app and a comma on different protocol versions don't link: the comma then drives on "
        "its own model until both have the same version."), ""] if known and ours != theirs else []),
@@ -668,8 +670,9 @@ def sync(git: Git | None = None) -> int:
   inputs = review_inputs(git, integration, release)
   sync_merges = not pl.hand and not pl.conflicts
   reaches = root_or_network(git, inputs["base"], release)
-  summary = Summary(release=latest, base=inputs["base"], commits=git("log", "-n", "200", "--format=%h %s", f"{integration}..{release}").splitlines(),
-                    total=int(git("rev-list", "--count", f"{integration}..{release}")), conflicts=pl.conflicts, overlap=inputs["overlap"],
+  new = f"{inputs['base']}..{release}"  # one range for the list, the count and the compare link
+  summary = Summary(release=latest, base=inputs["base"], commits=git("log", "-n", "200", "--format=%h %s", new).splitlines(),
+                    total=int(git("rev-list", "--count", new)), on_main=git.is_ancestor(release, tip), conflicts=pl.conflicts, overlap=inputs["overlap"],
                     ahead=int(git("rev-list", "--count", f"{release}..{tip}")), hand=pl.hand, behind=pl.behind, past=pl.past,
                     old=Release(current, git("rev-parse", f"refs/upstream-tags/{current}^{{commit}}")) if current else None,
                     protocol=(protocol_version(git, integration), protocol_version(git, release)),
