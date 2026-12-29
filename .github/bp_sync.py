@@ -256,6 +256,7 @@ class Summary:
   old: Release | None = None  # the newest release the target already has
   protocol: tuple[int | None, int | None] = (None, None)  # the link protocol's version: the target's, the release's
   reaches: list[str] = field(default_factory=list)  # changed files that run as root or reach the network
+  workflows: list[str] = field(default_factory=list)  # changed files under .github/
   ahead: int = 0  # upstream main commits past the release: they wait for the next release
   resolve_pr: str = ""  # the open resolve PR
   hand: bool = False  # the resolve branch exists (every resolve here is a person's)
@@ -288,7 +289,9 @@ def pr_body(s: Summary, t: Target) -> str:
            f"| ⚠️ | Link protocol | {shown}: check `VERSION` in `{PROTOCOL}` |" if not known else
            f"| ✅ | Link protocol | {ours} on both sides |" if ours == theirs else f"| ⚠️ | Link protocol | **PROTOCOL CHANGED**: {shown} |",
            f"| ⚠️ | Runs as root or reaches the network | {count(len(s.reaches))}, listed below |"
-           if s.reaches else "| ✅ | Runs as root or reaches the network | nothing changed |"]
+           if s.reaches else "| ✅ | Runs as root or reaches the network | nothing changed |",
+           f"| ⚠️ | Workflows and actions (`.github/`) | {count(len(s.workflows))}, listed below |"
+           if s.workflows else "| ✅ | Workflows and actions (`.github/`) | nothing changed |"]
   top = []
   if s.past:
     top.append(f"❌ `{t.resolve}` holds {commits(s.past)} of upstream's past the release `{s.release.commit[:8]}`. `{t.name}` must never get a commit "
@@ -332,6 +335,7 @@ def pr_body(s: Summary, t: Target) -> str:
     *(["", "### Conflicts", *listed(s.conflicts)] if s.conflicts else []),
     *(["", "### Files both sides changed", *listed(s.overlap)] if s.overlap else []),
     *(["", "### Runs as root or reaches the network", *listed(s.reaches)] if s.reaches else []),
+    *(["", "### Changed under .github/", *listed(s.workflows)] if s.workflows else []),
     "",
   ])
 
@@ -647,7 +651,8 @@ def sync(git: Git | None = None) -> int:
                     ahead=int(git("rev-list", "--count", f"{release}..{tip}")), hand=pl.hand, behind=pl.behind, past=pl.past,
                     old=Release(current, git("rev-parse", f"refs/upstream-tags/{current}^{{commit}}")) if current else None,
                     protocol=(protocol_version(git, integration), protocol_version(git, release)),
-                    reaches=list(root_or_network(git, inputs["base"], release)), merge=sync_merges)
+                    reaches=list(root_or_network(git, inputs["base"], release)),
+                    workflows=git("diff", "--no-renames", "--name-only", inputs["base"], release, "--", ".github/").splitlines(), merge=sync_merges)
 
   resolve_pr = open_pr(t.resolve, t.name) if branch else ""
   if resolve_pr:

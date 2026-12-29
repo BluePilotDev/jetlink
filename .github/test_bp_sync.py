@@ -450,6 +450,18 @@ class TestFacts(SyncCase):
     body, _ = self.release({"up.py": "2\n"})
     self.assertIn("| ✅ | Runs as root or reaches the network | nothing changed |", body)
 
+  def test_changed_workflows_and_actions_are_listed_and_do_not_hold(self):
+    body, out = self.release({".github/workflows/new.yml": "on: push\n", ".github/actions/x/action.yml": "runs:\n", "docs/.github/no.md": "x\n"})
+    section = body.split("### Changed under .github/\n")[1].split("\n\n")[0]
+    self.assertEqual(section.splitlines(), ["- `.github/actions/x/action.yml`", "- `.github/workflows/new.yml`"])
+    self.assertIn("| ⚠️ | Workflows and actions (`.github/`) | 2 files, listed below |", body)
+    self.assertEqual((out["head"], out["overlap"]), (self.p, ""))  # handed to the merge step like any clean sync
+
+  def test_no_changed_workflow(self):
+    body, _ = self.release({"up.py": "2\n"})
+    self.assertIn("| ✅ | Workflows and actions (`.github/`) | nothing changed |", body)
+    self.assertNotIn("### Changed under .github/", body)
+
   def test_an_added_line_cannot_pass_for_a_file_header(self):
     body, _ = self.release({"a.py": "++ b/forged.py\nsudo x\ndiff --git a/f b/f\n"})
     self.assertIn("- `a.py`", body)
