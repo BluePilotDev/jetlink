@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -116,6 +117,17 @@ class TestTarget(unittest.TestCase):
         self.assertFalse(bp_sync.valid_target(name))
         with self.assertRaises(SystemExit):
           bp_sync.target(name)
+
+
+class TestIsolated(unittest.TestCase):
+  """The workflow runs the script with -I: no file next to it or in the checkout can stand in for a stdlib module."""
+  def test_the_script_runs_isolated(self):
+    out = subprocess.run([sys.executable, "-I", str(SCRIPT), "target"], capture_output=True, text=True, env={**os.environ, "TARGET": ""})
+    self.assertEqual((out.returncode, out.stdout), (0, "target: bp-jetlink\n"), out.stderr)
+
+  def test_every_run_in_the_workflow_is_isolated(self):
+    runs = re.findall(r"python3 .*?bp_sync\.py", (SCRIPT.parent / "workflows" / "upstream-sync.yml").read_text())
+    self.assertEqual(runs, ["python3 -I .github/bp_sync.py"] * 5)
 
 
 class SyncCase(unittest.TestCase):
@@ -461,6 +473,35 @@ class TestFacts(SyncCase):
     body, _ = self.release({"up.py": "2\n"})
     self.assertIn("| ✅ | Workflows and actions (`.github/`) | nothing changed |", body)
     self.assertNotIn("### Changed under .github/", body)
+
+  def test_a_file_git_calls_binary_is_scanned_too(self):
+    body, _ = self.release({"run.sh": "\0\nsudo reboot\n"})
+    self.assertIn("### Runs as root or reaches the network\n- `run.sh`\n", body)
+    self.assertNotIn("could not be read", body)  # found: no need to say it twice
+
+  def test_a_changed_file_that_could_not_be_read_is_said_and_does_not_hold(self):
+    body, out = self.release({"blob.bin": "\0\1\2\n", "up.py": "2\n"})
+    self.assertIn("| ⚠️ | Runs as root or reaches the network | 1 file could not be read, listed below |", body)
+    self.assertIn("### Could not be read for that\n- `blob.bin`\n", body)
+    self.assertNotIn("| Runs as root or reaches the network | nothing changed |", body)
+    self.assertEqual(out["head"], self.p)
+
+  def test_found_and_unread_files_are_both_counted(self):
+    body, _ = self.release({"blob.bin": "\0\n", "b.sh": "sudo x\n"})
+    self.assertIn("| Runs as root or reaches the network | 1 file, listed below; 1 file could not be read, listed below |", body)
+
+  def test_a_submodule_counts_as_not_read(self):
+    base = self.r.commit([], {"a.py": "a\n"})
+    with tempfile.TemporaryDirectory() as tmp:
+      env = {**os.environ, "GIT_INDEX_FILE": os.path.join(tmp, "index")}
+      self.git("read-tree", base, env=env)
+      self.git("update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},vendor", env=env)
+      tree = self.git("write-tree", env=env)
+    self.assertEqual(bp_sync.unread(self.git, base, tree), ["vendor"])
+
+  def test_a_deleted_binary_added_nothing_to_read(self):
+    old, new = self.r.commit([], {"a.bin": "\0\n"}), self.r.commit([], {"a.py": "a\n"})
+    self.assertEqual(bp_sync.unread(self.git, old, new), [])
 
   def test_an_added_line_cannot_pass_for_a_file_header(self):
     body, _ = self.release({"a.py": "++ b/forged.py\nsudo x\ndiff --git a/f b/f\n"})

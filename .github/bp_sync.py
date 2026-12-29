@@ -226,7 +226,8 @@ def root_or_network(git: Git, base: str, up: str) -> dict[str, list[str]]:
   """The files upstream changed that run as root or reach the network, each with the added lines that say so (none for a root
   script whose change adds no such line)."""
   found: dict[str, list[str]] = {f: [] for f in git("diff", "--no-renames", "--name-only", base, up, "--", *ROOT_FILES).splitlines()}
-  text = git_text(git, *DIFF, "--no-renames", "-U0", "--src-prefix=a/", "--dst-prefix=b/", base, up)
+  # --text: a file git takes for binary (a NUL byte is enough) is scanned like any other
+  text = git_text(git, *DIFF, "--text", "--no-renames", "-U0", "--src-prefix=a/", "--dst-prefix=b/", base, up)
   # content lines start with +, - or \\, so only git's own header line starts a file, and its +++ line comes before the first @@
   for part in re.split(r"^diff --git ", text, flags=re.MULTILINE)[1:]:
     header, _, hunks = part.partition("\n@@")
@@ -235,6 +236,15 @@ def root_or_network(git: Git, base: str, up: str) -> dict[str, list[str]]:
     if name and lines:
       found[name[1].removeprefix("b/")] = lines
   return dict(sorted(found.items()))
+
+
+def unread(git: Git, base: str, up: str) -> list[str]:
+  """The files upstream added or changed that root_or_network can't vouch for when it finds nothing in them: what git takes for
+  binary (the scan sees its bytes, but not text in another encoding or compressed) and submodules (their content isn't here)."""
+  diff = ("diff", "--no-renames", "--diff-filter=d", "-z")
+  binary = [row.split("\t", 2)[2] for row in git_text(git, *diff, "--numstat", base, up).split("\0") if row.startswith("-\t-\t")]
+  raw = git_text(git, *diff, "--raw", base, up).split("\0")  # ":<old mode> <new mode> ...", then the name
+  return sorted({*binary, *(name for row, name in zip(raw[::2], raw[1::2], strict=False) if row.split(" ")[1] == "160000")})
 
 
 def count(n: int) -> str:
@@ -256,6 +266,7 @@ class Summary:
   old: Release | None = None  # the newest release the target already has
   protocol: tuple[int | None, int | None] = (None, None)  # the link protocol's version: the target's, the release's
   reaches: list[str] = field(default_factory=list)  # changed files that run as root or reach the network
+  unread: list[str] = field(default_factory=list)  # changed files the scan for those could not read
   workflows: list[str] = field(default_factory=list)  # changed files under .github/
   ahead: int = 0  # upstream main commits past the release: they wait for the next release
   resolve_pr: str = ""  # the open resolve PR
@@ -284,12 +295,13 @@ def pr_body(s: Summary, t: Target) -> str:
   shown = " → ".join("unreadable" if v is None else str(v) for v in s.protocol)
   old = f"{s.old.tag} (`{s.old.commit[:8]}`)" if s.old else "none"
   since = s.old.tag if s.old else s.base
+  scan = [f"{count(len(files))}{what}, listed below" for files, what in ((s.reaches, ""), (s.unread, " could not be read")) if files]
   rows += [f"| | Release | {old} → {s.release.tag} (`{s.release.commit[:8]}`), {commits(s.total)} |",
            f"| | Compare | https://github.com/{UPSTREAM}/compare/{since}...{s.release.tag} |",
            f"| ⚠️ | Link protocol | {shown}: check `VERSION` in `{PROTOCOL}` |" if not known else
            f"| ✅ | Link protocol | {ours} on both sides |" if ours == theirs else f"| ⚠️ | Link protocol | **PROTOCOL CHANGED**: {shown} |",
-           f"| ⚠️ | Runs as root or reaches the network | {count(len(s.reaches))}, listed below |"
-           if s.reaches else "| ✅ | Runs as root or reaches the network | nothing changed |",
+           f"| ⚠️ | Runs as root or reaches the network | {'; '.join(scan)} |"
+           if scan else "| ✅ | Runs as root or reaches the network | nothing changed |",
            f"| ⚠️ | Workflows and actions (`.github/`) | {count(len(s.workflows))}, listed below |"
            if s.workflows else "| ✅ | Workflows and actions (`.github/`) | nothing changed |"]
   top = []
@@ -335,6 +347,7 @@ def pr_body(s: Summary, t: Target) -> str:
     *(["", "### Conflicts", *listed(s.conflicts)] if s.conflicts else []),
     *(["", "### Files both sides changed", *listed(s.overlap)] if s.overlap else []),
     *(["", "### Runs as root or reaches the network", *listed(s.reaches)] if s.reaches else []),
+    *(["", "### Could not be read for that", *listed(s.unread)] if s.unread else []),
     *(["", "### Changed under .github/", *listed(s.workflows)] if s.workflows else []),
     "",
   ])
@@ -646,12 +659,13 @@ def sync(git: Git | None = None) -> int:
   pl = plan(git, integration, release, tip, branch)
   inputs = review_inputs(git, integration, release)
   sync_merges = not pl.hand and not pl.conflicts
+  reaches = root_or_network(git, inputs["base"], release)
   summary = Summary(release=latest, base=inputs["base"], commits=git("log", "-n", "200", "--format=%h %s", f"{integration}..{release}").splitlines(),
                     total=int(git("rev-list", "--count", f"{integration}..{release}")), conflicts=pl.conflicts, overlap=inputs["overlap"],
                     ahead=int(git("rev-list", "--count", f"{release}..{tip}")), hand=pl.hand, behind=pl.behind, past=pl.past,
                     old=Release(current, git("rev-parse", f"refs/upstream-tags/{current}^{{commit}}")) if current else None,
                     protocol=(protocol_version(git, integration), protocol_version(git, release)),
-                    reaches=list(root_or_network(git, inputs["base"], release)),
+                    reaches=list(reaches), unread=[f for f in unread(git, inputs["base"], release) if f not in reaches],
                     workflows=git("diff", "--no-renames", "--name-only", inputs["base"], release, "--", ".github/").splitlines(), merge=sync_merges)
 
   resolve_pr = open_pr(t.resolve, t.name) if branch else ""
@@ -809,9 +823,10 @@ def review_prompt(git: Git, prompt: str, r: dict, max_lines: int = 1500, max_byt
 
   background, left_out = [], []
   package = git_text(git, "diff", "--no-renames", "--name-only", r["base"], r["up"], "--", "jetlink").splitlines()
+  reaches = root_or_network(git, r["base"], r["up"])
   for what, f, text in [*[("upstream's change (git diff BASE UPSTREAM)", f, "") for f in package],
                         *[("lines upstream added that run as root or reach the network", f, "\n".join(added))
-                          for f, added in root_or_network(git, r["base"], r["up"]).items() if f not in package]]:
+                          for f, added in reaches.items() if f not in package]]:
     if f in r["files"]:
       continue
     if not plain_name(f):
@@ -823,8 +838,11 @@ def review_prompt(git: Git, prompt: str, r: dict, max_lines: int = 1500, max_byt
       continue
     background.append(text)
     size += len(text.encode())
+  left_out += [f"`{f}`" if plain_name(f) else "a file with an unusual name" for f in unread(git, r["base"], r["up"])
+               if f not in reaches and f not in r["files"]]
   if left_out:
-    background += ["### Not shown: too large, or an unusual name", *[f"- {f}" for f in left_out], "Say under the table that you could not read these."]
+    background += ["### Not shown: too large, not text, or an unusual name", *[f"- {f}" for f in left_out],
+                   "Say under the table that you could not read these."]
   if background:
     lines += ["", "## Background", *background]
   return "\n".join([*lines, ""]), bool(dropped or odd or empty) or any(cut)

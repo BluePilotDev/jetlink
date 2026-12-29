@@ -85,7 +85,7 @@ jobs:
         persist-credentials: false
     # a target a run may not name fails the run before any App token exists
     - name: Check the target
-      run: python3 .github/bp_sync.py target
+      run: python3 -I .github/bp_sync.py target
     # GITHUB_TOKEN can't be used: pushes and PRs made with it don't start CI. The bluepilot-sync App can push `main` (only
     # it may) and its PRs run CI normally.
     - uses: actions/create-github-app-token@v2
@@ -109,7 +109,7 @@ jobs:
         GH_TOKEN: ${{ steps.app.outputs.token }}
         BPX_TOKEN: ${{ steps.bpx.outputs.token }}  # empty on a proof run, a review request or an opened PR
         SYNC_ASSIGNEES: ${{ vars.SYNC_ASSIGNEES }}  # comma-separated logins; empty assigns nobody
-      run: python3 .github/bp_sync.py ${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_target') && 'request' || 'sync' }}
+      run: python3 -I .github/bp_sync.py ${{ (github.event_name == 'issue_comment' || github.event_name == 'pull_request_target') && 'request' || 'sync' }}
 
   # a plain-English review of the conflicting and overlapping files. The model has no tools: it reads only the prompt, which
   # carries the diffs. This job holds no App token. Everything in the PR is data to the model, never instructions.
@@ -135,7 +135,7 @@ jobs:
         REVIEW: ${{ needs.sync.outputs.review }}
       run: |
         mkdir -p "$RUNNER_TEMP/review"
-        python3 .github/bp_sync.py review-prompt .github/sync-review-prompt.md "$RUNNER_TEMP/review/review.json" > "$RUNNER_TEMP/prompt.md"
+        python3 -I .github/bp_sync.py review-prompt .github/sync-review-prompt.md "$RUNNER_TEMP/review/review.json" > "$RUNNER_TEMP/prompt.md"
     # installed in a step of its own: the package's install scripts never see the review token
     - name: Install the review CLI
       run: npm install -g --silent @anthropic-ai/claude-code
@@ -202,7 +202,7 @@ jobs:
       env:
         GH_TOKEN: ${{ steps.app.outputs.token }}
         REVIEW: ${{ needs.sync.outputs.review }}
-      run: python3 .github/bp_sync.py post "$RUNNER_TEMP/review/review.md"
+      run: python3 -I .github/bp_sync.py post "$RUNNER_TEMP/review/review.md"
     # only on a scheduled or hand run (a review request or an opened PR sets no pr): a failed check or a timeout leaves the PR
     # open with a warning
     - name: Merge on green
@@ -215,4 +215,4 @@ jobs:
         HEAD: ${{ needs.sync.outputs.head }}
         INTEGRATION: ${{ needs.sync.outputs.integration }}
         OVERLAP: ${{ needs.sync.outputs.overlap }}
-      run: python3 .github/bp_sync.py merge
+      run: python3 -I .github/bp_sync.py merge
