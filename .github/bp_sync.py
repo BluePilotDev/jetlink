@@ -404,12 +404,17 @@ def gh_api(path: str, query: str) -> tuple[str, bool]:
   return "", False
 
 
+def published_releases() -> list[str]:
+  """The tags of upstream's published releases, no draft or prerelease; empty if they can't be read."""
+  # ponytail: the newest 100 releases only; paginate if upstream ever publishes 100 past its highest version
+  out, _ = gh_api(f"repos/{UPSTREAM}/releases?per_page=100", ".[] | select((.draft or .prerelease) | not) | .tag_name")
+  return out.split()
+
+
 def latest_release() -> Release | None:
   """Upstream's latest release: the highest vX.Y.Z among its published releases, so a fix released later for an older version
   is never taken for the latest. None if it can't be read."""
-  # ponytail: the newest 100 releases only; paginate if upstream ever publishes 100 past its highest version
-  out, _ = gh_api(f"repos/{UPSTREAM}/releases?per_page=100", ".[] | select((.draft or .prerelease) | not) | .tag_name")
-  tag = newest(out.split())
+  tag = newest(published_releases())
   if not tag:
     return None
   # an annotated tag lists its own ID first, then the commit it points at as <tag>^{}
@@ -419,10 +424,11 @@ def latest_release() -> Release | None:
 
 
 def contained_release(git: Git, commit: str) -> str:
-  """The newest upstream release tag that `commit` contains, "" for none. Read from upstream's tags, kept apart from this repo's
-  own: the fork has releases of its own (v0.10.5)."""
+  """The newest of upstream's published releases that `commit` contains, "" for none; a tag alone is no release. Read from
+  upstream's tags, kept apart from this repo's own: the fork has releases of its own (v0.10.5)."""
   git("fetch", "-q", "--no-tags", UPSTREAM_URL, "+refs/tags/v*:refs/upstream-tags/v*")
-  return newest(git("for-each-ref", "--merged", commit, "--format=%(refname:lstrip=2)", "refs/upstream-tags").split())
+  contained = git("for-each-ref", "--merged", commit, "--format=%(refname:lstrip=2)", "refs/upstream-tags").split()
+  return newest([tag for tag in published_releases() if tag in contained])
 
 
 def bpx_pin() -> str:
@@ -461,7 +467,7 @@ def remote_branch(git: Git, branch: str) -> str | None:
 
 
 def upstream_tip(git: Git) -> str:
-  git("fetch", "-q", "--no-tags", UPSTREAM_URL, "main")
+  git("fetch", "-q", "--no-tags", UPSTREAM_URL, "refs/heads/main")  # in full: a tag named main would win over the branch
   return git("rev-parse", "FETCH_HEAD")
 
 
@@ -642,18 +648,18 @@ def sync(git: Git | None = None) -> int:
     gh("api", "-X", "DELETE", f"repos/{REPO}/git/refs/heads/{t.resolve}")  # a person merged its PR (squash too)
     print(f"deleted {t.resolve}: {t.name} has it")
     branch = None
-  has, current = git.is_ancestor(release, integration), contained_release(git, integration)
-  if has or version(current) > version(latest.tag):  # an older release is never merged over a newer one
-    print(f"{t.name} already contains {latest.tag if has else f'{current}, newer than {latest.tag}'}")
+  if git.is_ancestor(release, integration):
+    print(f"{t.name} already contains {latest.tag}")
     # a hand merge brought the release in (or the last bpx sync didn't finish): bp-dev gets it without waiting for a publish
-    if has and not t.test and not git.is_ancestor(release, bpx_pin()):
+    if not t.test and not git.is_ancestor(release, bpx_pin()):
       start_bpx()
     stale = open_pr(t.pointer, t.name)  # still open at another release: merging it now could put the target past the latest one
     if stale:
-      gh("pr", "close", stale, "-R", REPO, "--comment", f"Closed by the sync job: `{t.name}` already has {latest.tag} (`{release[:8]}`) or a newer "
-          "release. Don't merge this PR by hand.")
+      gh("pr", "close", stale, "-R", REPO, "--comment", f"Closed by the sync job: `{t.name}` already has {latest.tag} (`{release[:8]}`), the "
+          "latest release, and this PR's head is not it. Don't merge it by hand.")
     return 0
 
+  current = contained_release(git, integration)
   old = remote_branch(git, t.pointer)
   started = now()  # before the push and the PR's open: only check runs from then on count
   if old != release:

@@ -164,7 +164,8 @@ class SyncCase(unittest.TestCase):
     t = bp_sync.target(target)
     heads = {t.name: self.i, bp_sync.MIRROR: self.u, t.resolve: branch, t.pointer: pointer}
     with mock.patch.multiple(bp_sync, gh=fake, UPSTREAM_URL=str(self.git.cwd), latest_release=lambda: bp_sync.Release(self.tag, self.p),
-                             bpx_pin=lambda: self.bpx_pin, fast_forward_mirror=lambda g, u: self.mirror_moved.append(u) or True,
+                             published_releases=lambda: ["v1.0.0", self.tag], bpx_pin=lambda: self.bpx_pin,
+                             fast_forward_mirror=lambda g, u: self.mirror_moved.append(u) or True,
                              push_branch=lambda g, b, c, old: self.pushed.append((b, c, old or "")) or self.events.append("push"),
                              now=lambda: self.events.append("now") or self.NOW, remote_branch=lambda g, b: heads.get(b)), \
          mock.patch.dict(os.environ, {"GITHUB_OUTPUT": self.out, "SYNC_ASSIGNEES": "alice, bob", "TARGET": target, "BPX_TOKEN": "bpx-tok"}):
@@ -220,22 +221,29 @@ class TestNothingToDo(SyncCase):
         self.sync(fake)
         self.assertEqual(self.started_bpx(fake), starts)
 
-  def test_bp_jetlink_never_moves_back_to_an_older_release(self):
-    # bp-jetlink has v2.0.0; upstream withdraws it, and its latest is v1.1.0, a commit bp-jetlink doesn't have
-    newer = self.r.commit([self.s], {"up.py": "2.0\n"})
-    self.git("update-ref", "refs/tags/v2.0.0", newer)
-    self.i = self.r.commit([self.i, newer], {})
+  def test_an_older_latest_release_that_bp_jetlink_has_opens_nothing(self):
+    self.git("update-ref", "refs/tags/v2.0.0", self.u)  # bp-jetlink has v2.0.0, which upstream then pulled: its latest is v1.1.0
+    self.i = self.bpx_pin = self.r.commit([self.i, self.u], {})
     fake = FakeGh(open_prs={"sync/upstream-release": "5"})
-    self.assertEqual(self.sync(fake, pointer=self.p), {})
+    self.assertEqual(self.sync(fake, pointer=self.u), {})
     self.assertTrue(fake.did("pr", "close", "5"))
-    self.assertFalse(self.pushed or fake.did("pr", "create") or fake.did("pr", "edit") or self.started_bpx(fake))
+    self.assertFalse(self.pushed or fake.did("pr", "create") or fake.did("pr", "edit"))
+
+  def test_a_contained_tag_without_a_published_release_does_not_stop_the_sync(self):
+    tagged = self.r.commit([self.s], {"other.py": "tagged v3.0.0, never released\n"})
+    self.git("update-ref", "refs/tags/v3.0.0", tagged)
+    self.i = self.r.commit([self.i, tagged], {})
+    fake = FakeGh(open_prs={"sync/upstream-release": "5"})
+    self.assertEqual(self.sync(fake, pointer=self.p)["head"], self.p)
+    self.assertFalse(fake.did("pr", "close", "5", "-R", bp_sync.REPO, "--comment"))  # closed for good (a reopen says nothing)
+    self.assertIn("| Release | v1.0.0 (", self.body(fake))  # nor is it named as the release bp-jetlink has
 
   def test_the_forks_own_release_tag_is_not_read_as_upstreams(self):
     fork = os.path.join(os.path.dirname(self.out), "fork")
     subprocess.run(["git", "clone", "-q", "--bare", str(self.git.cwd), fork], check=True)
     git = bp_sync.Git(fork)
     git("update-ref", "refs/tags/v9.0.0", self.i)
-    with mock.patch.object(bp_sync, "UPSTREAM_URL", str(self.git.cwd)):
+    with mock.patch.multiple(bp_sync, UPSTREAM_URL=str(self.git.cwd), published_releases=lambda: ["v1.0.0", "v9.0.0"]):
       self.assertEqual(bp_sync.contained_release(git, self.i), "v1.0.0")
 
 
@@ -548,39 +556,115 @@ class TestMirror(unittest.TestCase):
     self.assertEqual(self.pushes, [])
 
 
-class TestRealPushes(unittest.TestCase):
-  """A whole sync() run between real repositories, only GitHub's API faked: what it leaves in the fork."""
+class PrListGh(FakeGh):
+  """gh whose `pr list` runs the job's own jq filter on canned PRs, as GitHub lists them."""
+  def __init__(self, prs: list[dict]):
+    super().__init__()
+    self.prs = prs
+
+  def __call__(self, *args: str, check: bool = True, env: dict | None = None) -> str:
+    out = super().__call__(*args, check=check, env=env)
+    if args[:2] != ("pr", "list"):
+      return out
+    a = list(args)
+    listed = [p for p in self.prs if (p["headRefName"], p["state"]) == (a[a.index("--head") + 1], a[a.index("--state") + 1])]
+    return subprocess.run(["jq", "-r", a[a.index("-q") + 1]], input=json.dumps(listed), text=True, check=True, stdout=subprocess.PIPE).stdout.strip()
+
+
+class TestRealRepos(unittest.TestCase):
+  """A whole sync() run between real repositories: only GitHub's API and the push URL are faked. upstream is at tip, past its
+  release v1.1.0; the fork's bp-jetlink has v1.0.0."""
+  def setUp(self):
+    tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(tmp.cleanup)
+    self.tmp = tmp.name
+    up, fork = Repo(os.path.join(self.tmp, "up")), os.path.join(self.tmp, "fork")
+    env = {**os.environ, "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    self.up, self.s = up, up.commit([], {"a.py": "a\n"})
+    up.git("tag", "-a", "-m", "x", "v1.0.0", self.s, env=env)
+    up.git("update-ref", "refs/heads/main", self.s)
+    subprocess.run(["git", "clone", "-q", "--bare", "-b", "main", str(up.git.cwd), fork], check=True)
+    self.fork = bp_sync.Git(fork)
+    self.fork("branch", "-m", "main", "zoompilot-main")
+    self.fork("update-ref", "refs/heads/bp-jetlink", self.s)
+    self.fork("tag", "v0.10.5", self.s)  # a release of the fork's own
+    self.release = up.commit([self.s], {"a.py": "b\n"})
+    up.git("tag", "-a", "-m", "x", "v1.1.0", self.release, env=env)
+    self.tip = up.commit([self.release], {"a.py": "c\n"})
+    up.git("tag", "v1.2.0-rc1", self.tip)
+    up.git("update-ref", "refs/heads/main", self.tip)
+    # neither a tag named main nor another default branch is upstream's main
+    up.git("tag", "main", self.s)
+    up.git("update-ref", "refs/heads/dev", self.s)
+    up.git("symbolic-ref", "HEAD", "refs/heads/dev")
+    work = os.path.join(self.tmp, "work")
+    subprocess.run(["git", "clone", "-q", "--no-checkout", "-b", "bp-jetlink", fork, work], check=True)
+    self.git = bp_sync.Git(work)
+    self.git("config", "push.followTags", "true")  # the worst case: git itself would send every annotated tag along
+    self.git("config", "remote.origin.tagOpt", "--tags")
+
+  def sync(self, prs: list[dict] | None = None, push_url=None) -> FakeGh:
+    fake = PrListGh(prs or [])
+
+    def api(path: str, query: str) -> tuple[str, bool]:
+      if path != f"repos/{bp_sync.UPSTREAM}/releases?per_page=100":
+        return "", True
+      listed = [{"tag_name": t, "draft": False, "prerelease": False} for t in ("v1.1.0", "v1.0.0")]
+      return subprocess.run(["jq", "-r", query], input=json.dumps(listed), text=True, check=True, stdout=subprocess.PIPE).stdout.strip(), True
+    with mock.patch.multiple(bp_sync, gh=fake, gh_api=api, UPSTREAM_URL=str(self.up.git.cwd), push_url=push_url or (lambda: str(self.fork.cwd))), \
+         mock.patch.dict(os.environ, {"GITHUB_OUTPUT": os.path.join(self.tmp, "out"), "TARGET": "", "SYNC_ASSIGNEES": ""}):
+      self.assertEqual(bp_sync.sync(self.git), 0)
+    return fake
+
+  def heads(self) -> dict[str, str]:
+    return dict(line.split() for line in self.fork("for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads").splitlines())
+
   def test_a_sync_pushes_the_copy_and_the_pointer_and_never_a_tag(self):
+    tags = self.fork("for-each-ref", "refs/tags")
+    self.sync()
+    self.assertEqual(self.heads(), {"bp-jetlink": self.s, "zoompilot-main": self.tip, "sync/upstream-release": self.release})
+    self.assertEqual(self.fork("for-each-ref", "refs/tags"), tags)
+    self.assertEqual(self.fork("for-each-ref", "refs/upstream-tags"), "")
+
+  def test_the_pointer_moves_on_from_an_older_release(self):
+    self.fork("update-ref", "refs/heads/sync/upstream-release", self.s)
+    self.sync()
+    self.assertEqual(self.heads()["sync/upstream-release"], self.release)
+
+  def test_a_push_to_the_pointer_since_it_was_read_is_never_overwritten(self):
+    someone, calls = self.up.commit([self.s], {"a.py": "someone's\n"}), []
+    self.fork("fetch", "-q", str(self.up.git.cwd), someone)
+
+    def push_url() -> str:  # asked for right before each push: first the copy's, then the pointer's
+      calls.append(1)
+      if len(calls) == 2:
+        self.fork("update-ref", "refs/heads/sync/upstream-release", someone)
+      return str(self.fork.cwd)
+    with self.assertRaises(subprocess.CalledProcessError):
+      self.sync(push_url=push_url)
+    self.assertEqual(self.heads(), {"bp-jetlink": self.s, "zoompilot-main": self.tip, "sync/upstream-release": someone})
+
+  def test_a_forks_pr_with_the_pointers_name_is_not_the_sync_pr(self):
+    theirs = {"number": 66, "headRefName": "sync/upstream-release", "state": "open", "isCrossRepository": True}
+    fake = self.sync([theirs])
+    self.assertEqual(len(fake.did("pr", "create")), 1)
+    self.assertFalse([c for c in fake.calls if "66" in c])
+    fake = self.sync([theirs, {**theirs, "number": 7, "isCrossRepository": False}])
+    self.assertFalse(fake.did("pr", "create"))
+    self.assertTrue(fake.did("pr", "edit", "7"))
+
+
+class TestGhApi(unittest.TestCase):
+  """gh_api against a gh that fails: only a 404 means the thing isn't there."""
+  def test_a_failed_read_is_not_a_missing_thing(self):
     with tempfile.TemporaryDirectory() as tmp:
-      up, fork = Repo(os.path.join(tmp, "up")), os.path.join(tmp, "fork")
-      s = up.commit([], {"a.py": "a\n"})
-      env = {**os.environ, "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-      up.git("tag", "-a", "-m", "x", "v1.0.0", s, env=env)
-      up.git("update-ref", "refs/heads/main", s)
-      subprocess.run(["git", "clone", "-q", "--bare", str(up.git.cwd), fork], check=True)
-      there = bp_sync.Git(fork)
-      there("branch", "-m", "main", "zoompilot-main")
-      there("update-ref", "refs/heads/bp-jetlink", s)
-      there("tag", "v0.10.5", s)  # a release of the fork's own
-      release = up.commit([s], {"a.py": "b\n"})
-      up.git("tag", "-a", "-m", "x", "v1.1.0", release, env=env)
-      tip = up.commit([release], {"a.py": "c\n"})
-      up.git("tag", "v1.2.0-rc1", tip)
-      up.git("update-ref", "refs/heads/main", tip)
-      work = os.path.join(tmp, "work")
-      subprocess.run(["git", "clone", "-q", "--no-checkout", "-b", "bp-jetlink", fork, work], check=True)
-      git = bp_sync.Git(work)
-      git("config", "push.followTags", "true")  # the worst case: git itself would send every annotated tag along
-      git("config", "remote.origin.tagOpt", "--tags")
-      tags = there("for-each-ref", "refs/tags")
-      with mock.patch.multiple(bp_sync, gh=FakeGh(), gh_api=lambda path, q: ("v1.1.0", True) if "releases" in path else ("", True),
-                               UPSTREAM_URL=str(up.git.cwd), push_url=lambda: fork), \
-           mock.patch.dict(os.environ, {"GITHUB_OUTPUT": os.path.join(tmp, "out"), "TARGET": "", "SYNC_ASSIGNEES": ""}):
-        self.assertEqual(bp_sync.sync(git), 0)
-      self.assertEqual(there("for-each-ref", "refs/tags"), tags)
-      heads = dict(line.split() for line in there("for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads").splitlines())
-      self.assertEqual(heads, {"bp-jetlink": s, "zoompilot-main": tip, "sync/upstream-release": release})
-      self.assertEqual(there("for-each-ref", "refs/upstream-tags"), "")
+      gh = Path(tmp, "gh")
+      gh.write_text('#!/bin/sh\necho "$GH_SAYS" >&2\nexit 1\n')
+      gh.chmod(0o755)
+      for says, ok in (("gh: Not Found (HTTP 404)", True), ("gh: Bad Gateway (HTTP 502)", False), ("gh: API rate limit exceeded (HTTP 403)", False),
+                       ("error connecting to api.github.com", False)):
+        with self.subTest(says=says), mock.patch.dict(os.environ, {"PATH": f"{tmp}:{os.environ['PATH']}", "GH_SAYS": says}):
+          self.assertEqual(bp_sync.gh_api("repos/x/y", ".sha"), ("", ok))
 
 
 class TestResolve(SyncCase):
@@ -1118,10 +1202,10 @@ class TestMergeStep(unittest.TestCase):
 
   def merge(self, review: str | None, overlap: str = "", view: dict | None = None, checks: str = "pass", after: str | None = "same",
             tip: str = "b" * 40, resolve: str = "", labels=(), record: tuple | None = ("a" * 40, "b" * 40, ""), release: str = "a" * 40,
-            target: str = "", comments=None) -> FakeGh:
+            target: str = "", comments=None, unreadable: str = "") -> FakeGh:
     """review: before the wait; after: the review read once the checks passed ("same" = unchanged). tip / resolve / release: what
     GitHub says right before the merge (the target's head, the resolve branch's head or "" for none, the release). record: the
-    body's checks record."""
+    body's checks record. unreadable: the branch whose ref GitHub fails to give."""
     t = bp_sync.target(target)
     fake = FakeGh(view=view or {**self.VIEW, "headRefName": t.pointer, "baseRefName": t.name}, labels=labels, comments={"5": comments or []},
                   body=f"body\n\n{bp_sync.checks_mark(*record)}\n" if record else "body")
@@ -1133,7 +1217,7 @@ class TestMergeStep(unittest.TestCase):
     with mock.patch.multiple(bp_sync, gh=fake, review_of=lambda *a: next(reviews),
                              latest_release=lambda: bp_sync.Release("v1.1.0", release) if release else None,
                              wait_checks=lambda pr, head, since="": self.since.append(since) or checks,
-                             gh_api=lambda path, q: (refs[path], True)), \
+                             gh_api=lambda path, q: ("", False) if unreadable and path.endswith(f"/{unreadable}") else (refs[path], True)), \
          mock.patch.dict(os.environ, env):
       self.assertEqual(bp_sync.merge(), 0)
     return fake
@@ -1211,6 +1295,12 @@ class TestMergeStep(unittest.TestCase):
         fake = self.merge(self.GOOD, tip=tip, resolve=resolve, release=release)
         self.assertFalse(fake.did("pr", "merge") or fake.did(*self.DISPATCH))
         self.assertFalse(self.held(fake))
+
+  def test_a_ref_that_cannot_be_read_right_before_the_merge_skips_it(self):
+    self.assertTrue(self.merge(self.GOOD).did("pr", "merge"))
+    for branch in ("bp-jetlink", "sync/resolve-bp-jetlink"):  # an unread resolve branch may well exist
+      with self.subTest(branch=branch):
+        self.assertFalse(self.merge(self.GOOD, unreadable=branch).did("pr", "merge"))
 
   def test_checks_not_recorded_for_this_head_and_base_never_merge(self):
     for record in (None, ("a" * 40, "c" * 40, ""), ("c" * 40, "b" * 40, "")):
