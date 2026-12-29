@@ -239,7 +239,7 @@ def root_or_network(git: Git, base: str, up: str) -> dict[str, list[str]]:
 
 
 def unread(git: Git, base: str, up: str) -> list[str]:
-  """The files upstream added or changed that root_or_network can't vouch for when it finds nothing in them: what git takes for
+  """The files upstream added or changed that root_or_network can't vouch for, whether or not it finds a line in them: what git takes for
   binary (the scan sees its bytes, but not text in another encoding or compressed) and submodules (their content isn't here)."""
   diff = ("diff", "--no-renames", "--diff-filter=d", "-z")
   binary = [row.split("\t", 2)[2] for row in git_text(git, *diff, "--numstat", base, up).split("\0") if row.startswith("-\t-\t")]
@@ -665,7 +665,7 @@ def sync(git: Git | None = None) -> int:
                     ahead=int(git("rev-list", "--count", f"{release}..{tip}")), hand=pl.hand, behind=pl.behind, past=pl.past,
                     old=Release(current, git("rev-parse", f"refs/upstream-tags/{current}^{{commit}}")) if current else None,
                     protocol=(protocol_version(git, integration), protocol_version(git, release)),
-                    reaches=list(reaches), unread=[f for f in unread(git, inputs["base"], release) if not reaches.get(f)],
+                    reaches=list(reaches), unread=unread(git, inputs["base"], release),
                     workflows=git("diff", "--no-renames", "--name-only", inputs["base"], release, "--", ".github/").splitlines(), merge=sync_merges)
 
   resolve_pr = open_pr(t.resolve, t.name) if branch else ""
@@ -833,6 +833,8 @@ def review_prompt(git: Git, prompt: str, r: dict, max_lines: int = 1500, max_byt
     if not plain_name(f):
       left_out.append("a file with an unusual name")
       continue
+    if f in binary:
+      what += " (binary file: only the matching lines are shown, the rest could not be read)"
     text = f"### `{f}`\n<<<{nonce} {what}\n{capped(text or git_text(git, *DIFF, r['base'], r['up'], '--', f), max_lines)}\n{nonce}>>>"
     if size + len(text.encode()) > max_bytes:
       left_out.append(f"`{f}`")

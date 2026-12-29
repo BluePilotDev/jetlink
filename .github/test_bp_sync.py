@@ -477,7 +477,8 @@ class TestFacts(SyncCase):
   def test_a_file_git_calls_binary_is_scanned_too(self):
     body, _ = self.release({"run.sh": "\0\nsudo reboot\n"})
     self.assertIn("### Runs as root or reaches the network\n- `run.sh`\n", body)
-    self.assertNotIn("could not be read", body)  # found: no need to say it twice
+    self.assertIn("### Could not be read for that\n- `run.sh`\n", body)  # only the matching line was: the rest of it was not
+    self.assertIn("| 1 file, listed below; 1 file could not be read, listed below |", body)
 
   def test_a_changed_file_that_could_not_be_read_is_said_and_does_not_hold(self):
     body, out = self.release({"blob.bin": "\0\1\2\n", "up.py": "2\n"})
@@ -957,6 +958,7 @@ class TestReviewPrompt(unittest.TestCase):
     self.assertIn("+VERSION = 4", background)
     self.assertRegex(background, r"(?m)^<<<[0-9a-f]{16} lines upstream added that run as root or reach the network\nsudo reboot\n")
     self.assertNotIn("plain", background)
+    self.assertNotIn("binary file", background)
     self.assertNotIn("docs.md", background)
     self.assertFalse(incomplete)
 
@@ -964,7 +966,8 @@ class TestReviewPrompt(unittest.TestCase):
 
   def test_a_binary_package_file_shows_its_matched_lines(self):
     _, background, _ = self.background({"jetlink/run.sh": "\0\nsudo reboot\n"})
-    self.assertRegex(background, r"(?m)^### `jetlink/run.sh`\n<<<[0-9a-f]{16} lines upstream added that run as root or reach the network\nsudo reboot\n")
+    self.assertRegex(background, r"(?m)^### `jetlink/run.sh`\n<<<[0-9a-f]{16} lines upstream added that run as root or reach the network "
+                     r"\(binary file: only the matching lines are shown, the rest could not be read\)\nsudo reboot\n")
     self.assertNotRegex(background, self.UNREAD % "jetlink/run.sh")
 
   def test_a_binary_file_whose_lines_are_not_in_the_prompt_is_called_unread(self):
