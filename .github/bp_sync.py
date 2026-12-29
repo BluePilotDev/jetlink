@@ -665,7 +665,7 @@ def sync(git: Git | None = None) -> int:
                     ahead=int(git("rev-list", "--count", f"{release}..{tip}")), hand=pl.hand, behind=pl.behind, past=pl.past,
                     old=Release(current, git("rev-parse", f"refs/upstream-tags/{current}^{{commit}}")) if current else None,
                     protocol=(protocol_version(git, integration), protocol_version(git, release)),
-                    reaches=list(reaches), unread=[f for f in unread(git, inputs["base"], release) if f not in reaches],
+                    reaches=list(reaches), unread=[f for f in unread(git, inputs["base"], release) if not reaches.get(f)],
                     workflows=git("diff", "--no-renames", "--name-only", inputs["base"], release, "--", ".github/").splitlines(), merge=sync_merges)
 
   resolve_pr = open_pr(t.resolve, t.name) if branch else ""
@@ -821,13 +821,14 @@ def review_prompt(git: Git, prompt: str, r: dict, max_lines: int = 1500, max_byt
     lines += ["### Not shown: too large", *[f"- `{f}`" for f in dropped],
               "Give each of these a row that says you could not read it, and never call the PR good to merge on them."]
 
-  background, left_out = [], []
-  package = git_text(git, "diff", "--no-renames", "--name-only", r["base"], r["up"], "--", "jetlink").splitlines()
+  background, left_out, shown_lines = [], [], set()
+  binary = unread(git, r["base"], r["up"])  # their diff says only that they differ: the matched lines are all there is to show
+  package = [f for f in git_text(git, "diff", "--no-renames", "--name-only", r["base"], r["up"], "--", "jetlink").splitlines() if f not in binary]
   reaches = root_or_network(git, r["base"], r["up"])
   for what, f, text in [*[("upstream's change (git diff BASE UPSTREAM)", f, "") for f in package],
                         *[("lines upstream added that run as root or reach the network", f, "\n".join(added))
-                          for f, added in reaches.items() if f not in package]]:
-    if f in r["files"]:
+                          for f, added in reaches.items() if added and f not in package]]:
+    if f in r["files"] and f not in binary:
       continue
     if not plain_name(f):
       left_out.append("a file with an unusual name")
@@ -837,9 +838,9 @@ def review_prompt(git: Git, prompt: str, r: dict, max_lines: int = 1500, max_byt
       left_out.append(f"`{f}`")
       continue
     background.append(text)
+    shown_lines.add(f)
     size += len(text.encode())
-  left_out += [f"`{f}`" if plain_name(f) else "a file with an unusual name" for f in unread(git, r["base"], r["up"])
-               if f not in reaches and f not in r["files"]]
+  left_out += [f"`{f}`" if plain_name(f) else "a file with an unusual name" for f in binary if f not in shown_lines and f"`{f}`" not in left_out]
   if left_out:
     background += ["### Not shown: too large, not text, or an unusual name", *[f"- {f}" for f in left_out],
                    "Say under the table that you could not read these."]

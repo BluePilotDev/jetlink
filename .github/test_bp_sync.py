@@ -486,6 +486,11 @@ class TestFacts(SyncCase):
     self.assertNotIn("| Runs as root or reaches the network | nothing changed |", body)
     self.assertEqual(out["head"], self.p)
 
+  def test_a_binary_root_script_without_a_matched_line_is_listed_as_unread_too(self):
+    body, _ = self.release({"jetlink/comma/jetlink-root.sh": "\0\nplain\n"})
+    self.assertIn("### Runs as root or reaches the network\n- `jetlink/comma/jetlink-root.sh`\n", body)
+    self.assertIn("### Could not be read for that\n- `jetlink/comma/jetlink-root.sh`\n", body)
+
   def test_found_and_unread_files_are_both_counted(self):
     body, _ = self.release({"blob.bin": "\0\n", "b.sh": "sudo x\n"})
     self.assertIn("| Runs as root or reaches the network | 1 file, listed below; 1 file could not be read, listed below |", body)
@@ -954,6 +959,27 @@ class TestReviewPrompt(unittest.TestCase):
     self.assertNotIn("plain", background)
     self.assertNotIn("docs.md", background)
     self.assertFalse(incomplete)
+
+  UNREAD = r"(?s)### Not shown.*- `%s`"
+
+  def test_a_binary_package_file_shows_its_matched_lines(self):
+    _, background, _ = self.background({"jetlink/run.sh": "\0\nsudo reboot\n"})
+    self.assertRegex(background, r"(?m)^### `jetlink/run.sh`\n<<<[0-9a-f]{16} lines upstream added that run as root or reach the network\nsudo reboot\n")
+    self.assertNotRegex(background, self.UNREAD % "jetlink/run.sh")
+
+  def test_a_binary_file_whose_lines_are_not_in_the_prompt_is_called_unread(self):
+    for name, text, caps in (("jetlink/run.sh", "\0\nplain\n", {}), ("jetlink/comma/jetlink-root.sh", "\0\nplain\n", {}),  # no line to show
+                             ("jetlink/run.sh", "\0\nsudo " + "x" * 9000 + "\n", {"max_bytes": 5000})):  # too large to show
+      with self.subTest(name=name, caps=caps):
+        _, background, _ = self.background({name: text}, **caps)
+        self.assertRegex(background, self.UNREAD % name)
+        self.assertEqual(background.count(f"`{name}`"), 1)  # said once, and no block of its own
+
+  def test_a_binary_file_under_review_shows_its_matched_lines_too(self):
+    _, background, _ = self.background({"jetlink/run.sh": "\0\nsudo reboot\n"}, {"jetlink/run.sh": "bp\n"})
+    self.assertIn("\nsudo reboot\n", background)
+    _, background, _ = self.background({"jetlink/run.sh": "\0\nplain\n"}, {"jetlink/run.sh": "bp\n"})
+    self.assertRegex(background, self.UNREAD % "jetlink/run.sh")
 
   def test_a_file_under_review_is_not_repeated_in_the_background(self):
     _, background, _ = self.background({"jetlink/client.py": "up\n"}, {"jetlink/client.py": "bp\n"})
