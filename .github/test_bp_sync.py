@@ -402,6 +402,60 @@ class TestSyncJob(SyncCase):
         bp_sync.sync(self.git)
 
 
+class TestFacts(SyncCase):
+  """What the body says about the release, read from the two commits: information, none of it holds the merge."""
+  def release(self, files: dict[str, str], ours: dict[str, str] | None = None) -> tuple[str, dict]:
+    """The body and the outputs of a sync whose release has these files, bp-jetlink having `ours`."""
+    self.s = self.r.commit([self.s], {"jetlink/protocol.py": "MAGIC = 1\nVERSION = 3\n", "install.sh": "old\nsudo true\n",
+                                      "jetlink/comma/root.py": "a\n", "jetlink/comma/jetlink-root.sh": "a\n"})
+    self.git("update-ref", "refs/tags/v1.0.0", self.s)
+    self.i = self.r.commit([self.s], {"bp.py": "bp\n", **(ours or {})})
+    self.p = self.u = self.r.commit([self.s], files)
+    fake = FakeGh()
+    out = self.sync(fake)
+    return self.body(fake), out
+
+  def test_the_releases_their_commits_the_count_and_the_compare(self):
+    body, _ = self.release({"up.py": "2\n"})
+    self.assertIn(f"| Release | v1.0.0 (`{self.s[:8]}`) → v1.1.0 (`{self.p[:8]}`), 1 commit |", body)
+    self.assertIn("https://github.com/zoompilot/jetlink/compare/v1.0.0...v1.1.0", body)
+
+  def test_a_changed_protocol_is_said_first_and_does_not_hold(self):
+    body, out = self.release({"jetlink/protocol.py": "MAGIC = 1\nVERSION = 4\n"})
+    self.assertTrue(body.startswith("⚠️ **PROTOCOL CHANGED**: 3 → 4."), body[:80])
+    self.assertEqual(out["head"], self.p)  # still handed to the merge step
+
+  def test_the_same_protocol(self):
+    body, _ = self.release({"jetlink/protocol.py": "MAGIC = 2\nVERSION = 3\n"})
+    self.assertNotIn("PROTOCOL CHANGED", body)
+    self.assertIn("| Link protocol | 3 on both sides |", body)
+
+  def test_an_unreadable_protocol_is_said_and_never_called_the_same(self):
+    body, out = self.release({"jetlink/protocol.py": "from x import VERSION\n"})
+    self.assertIn("| ⚠️ | Link protocol | 3 → unreadable: check `VERSION` in `jetlink/protocol.py` |", body)
+    self.assertEqual(out["head"], self.p)
+
+  def test_what_runs_as_root_or_reaches_the_network(self):
+    body, out = self.release({"jetlink/comma/root.py": "b\n", "jetlink/comma/jetlink-root.sh": "b\n",
+                              "install.sh": "new\n",  # loses its sudo line: nothing added
+                              "a.py": "x = 'HTTPS://example.com'\n", "b.sh": "sudo reboot\n", "c.sh": "curl x\n", "d.swift": "startDownload()\n",
+                              "e.py": "pseudo = 1\n"})
+    section = body.split("### Runs as root or reaches the network\n")[1].split("\n\n")[0]
+    self.assertEqual(section.splitlines(),
+                     ["- `a.py`", "- `b.sh`", "- `c.sh`", "- `d.swift`", "- `jetlink/comma/jetlink-root.sh`", "- `jetlink/comma/root.py`"])
+    self.assertIn("| Runs as root or reaches the network | 6 files, listed below |", body)
+    self.assertEqual(out["head"], self.p)
+
+  def test_nothing_as_root_or_on_the_network(self):
+    body, _ = self.release({"up.py": "2\n"})
+    self.assertIn("| ✅ | Runs as root or reaches the network | nothing changed |", body)
+
+  def test_an_added_line_cannot_pass_for_a_file_header(self):
+    body, _ = self.release({"a.py": "++ b/forged.py\nsudo x\ndiff --git a/f b/f\n"})
+    self.assertIn("- `a.py`", body)
+    self.assertNotIn("forged", body)
+
+
 class TestMirror(unittest.TestCase):
   """main only ever fast-forwards to upstream's tip."""
   def setUp(self):
@@ -471,6 +525,15 @@ class TestResolve(SyncCase):
     fine = FakeGh(open_prs={"sync/upstream-release": "5", "sync/resolve-bp-jetlink": "6"})
     self.sync(fine, self.hand_branch())
     self.assertNotIn("past the release `", self.body(fine))
+
+  def test_upstream_commits_the_target_already_had_are_not_blamed_on_the_resolve(self):
+    past = self.r.commit([self.s], {"docs.md": "past v1.0.0\n"})
+    integration = self.r.commit([self.i, past], {})
+    release = self.r.commit([self.s], {"up.py": "a fix released from v1.0.0\n"})
+    hand = self.r.commit([integration, release], {})
+    self.assertEqual(bp_sync.past_release(self.git, hand, release, past, integration), 0)
+    further = self.r.commit([past], {"docs.md": "more\n"})
+    self.assertEqual(bp_sync.past_release(self.git, self.r.commit([hand, further], {}), release, further, integration), 1)
 
   def past_notes(self, fake: FakeGh) -> list[str]:
     return [c[-1] for c in fake.did("pr", "comment", "6") if c[-1].startswith("<!-- sync-past -->")]
@@ -817,6 +880,39 @@ class TestReviewPrompt(unittest.TestCase):
     _, incomplete = bp_sync.review_prompt(self.git, "P", {**bp_sync.review_inputs(self.git, i, u), "files": ["shared.py", "other.py"]})
     self.assertTrue(incomplete)
     _, incomplete = bp_sync.review_prompt(self.git, "P", {**bp_sync.review_inputs(self.git, i, u), "files": ["shared.py"]})
+    self.assertFalse(incomplete)
+
+  def background(self, up: dict[str, str], ours: dict[str, str] | None = None, **caps) -> tuple[str, str, bool]:
+    """The prompt's parts before and after "## Background" for a sync where shared.py overlaps, and whether it is incomplete."""
+    self.s = self.r.commit([self.s], {"jetlink/protocol.py": "VERSION = 3\n"})
+    i = self.r.commit([self.s], {"shared.py": self.old.replace("line 2\n", "line 2 bp\n"), **(ours or {})})
+    u = self.r.commit([self.s], {"shared.py": self.old.replace("line 30\n", "line 30 up\n"), **up})
+    text, incomplete = self.prompt(i, u, **caps)
+    files, _, background = text.partition("\n## Background\n")
+    return files, background, incomplete
+
+  def test_the_background_has_the_comma_package_and_the_root_and_network_lines(self):
+    files, background, incomplete = self.background({"jetlink/protocol.py": "VERSION = 4\n", "jetlink/client.py": "HELLO = 2\n",
+                                                     "install.sh": "plain\nsudo reboot\n", "docs.md": "words\n"})
+    self.assertIn("- Link protocol version: 3 in INTEGRATION, 4 in UPSTREAM", files)
+    self.assertIn("+HELLO = 2", background)
+    self.assertIn("+VERSION = 4", background)
+    self.assertRegex(background, r"(?m)^<<<[0-9a-f]{16} lines upstream added that run as root or reach the network\nsudo reboot\n")
+    self.assertNotIn("plain", background)
+    self.assertNotIn("docs.md", background)
+    self.assertFalse(incomplete)
+
+  def test_a_file_under_review_is_not_repeated_in_the_background(self):
+    _, background, _ = self.background({"jetlink/client.py": "up\n"}, {"jetlink/client.py": "bp\n"})
+    self.assertNotIn("jetlink/client.py", background)
+
+  def test_a_cut_background_says_so_and_never_holds_the_merge(self):
+    big = "".join(f"up {n}\n" for n in range(500))
+    _, background, incomplete = self.background({"jetlink/client.py": big}, max_lines=100)
+    self.assertRegex(background, r"truncated, \d+ more lines")
+    self.assertFalse(incomplete)
+    _, background, incomplete = self.background({"jetlink/client.py": big}, max_bytes=3500)
+    self.assertRegex(background, r"(?s)Not shown.*`jetlink/client.py`")
     self.assertFalse(incomplete)
 
   def test_a_name_is_never_pathspec_magic(self):

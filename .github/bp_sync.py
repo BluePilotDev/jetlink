@@ -32,6 +32,10 @@ SEGMENT = r"[A-Za-z0-9_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*"  # no "..", no lead
 TEST_NAME = re.compile(rf"{re.escape(TEST_PREFIX)}{SEGMENT}(?:/{SEGMENT})*")
 # bp-jetlink's required checks, mirrored from its ruleset (the App can't read it; keep in sync if that list changes)
 REQUIRED = ("Python lint", "Python tests on Linux (3.12)", "Installer and host scripts")
+# the facts the PR body states: the link protocol, and what runs as root or reaches the network
+PROTOCOL = "jetlink/protocol.py"
+ROOT_FILES = ("jetlink/comma/jetlink-root.sh", "jetlink/comma/root.py")
+REACHES = re.compile(r"\bsudo\b|https?://|\b(?:curl|wget|urlopen|urlretrieve|URLSession)\b|download", re.IGNORECASE)
 BOT_LOGIN = "bluepilot-sync[bot]"
 GOOD, LOOK, STOP = "✅ Good to merge", "⚠️ Needs a look:", "❌ Do not merge:"  # the review's verdicts, as its first line starts
 REQUEST = "@bluepilot-sync review"
@@ -210,6 +214,29 @@ def review_inputs(git: Git, integration: str, up: str, resolved: str = "") -> di
           "resolved": resolved, "conflicts": conflicts, "overlap": both, "files": sorted(set(conflicts) | set(both))}
 
 
+def protocol_version(git: Git, commit: str) -> int | None:
+  """The link protocol's VERSION at a commit; None if it can't be read. The file is only ever text here, never run."""
+  if not git.ok("cat-file", "-e", f"{commit}:{PROTOCOL}"):
+    return None
+  m = re.search(r"^VERSION\s*=\s*(\d+)\s*(?:#.*)?$", git_text(git, "show", f"{commit}:{PROTOCOL}"), re.MULTILINE)
+  return int(m[1]) if m else None
+
+
+def root_or_network(git: Git, base: str, up: str) -> dict[str, list[str]]:
+  """The files upstream changed that run as root or reach the network, each with the added lines that say so (none for a root
+  script whose change adds no such line)."""
+  found: dict[str, list[str]] = {f: [] for f in git("diff", "--no-renames", "--name-only", base, up, "--", *ROOT_FILES).splitlines()}
+  text = git_text(git, *DIFF, "--no-renames", "-U0", "--src-prefix=a/", "--dst-prefix=b/", base, up)
+  # content lines start with +, - or \\, so only git's own header line starts a file, and its +++ line comes before the first @@
+  for part in re.split(r"^diff --git ", text, flags=re.MULTILINE)[1:]:
+    header, _, hunks = part.partition("\n@@")
+    name = re.search(r"^\+\+\+ (.*?)\t?$", header, re.MULTILINE)
+    lines = [line[1:] for line in hunks.split("\n")[1:] if line.startswith("+") and REACHES.search(line)]
+    if name and lines:
+      found[name[1].removeprefix("b/")] = lines
+  return dict(sorted(found.items()))
+
+
 def count(n: int) -> str:
   return "1 file" if n == 1 else f"{n} files"
 
@@ -226,6 +253,9 @@ class Summary:
   total: int
   conflicts: list[str]
   overlap: list[str]
+  old: Release | None = None  # the newest release the target already has
+  protocol: tuple[int | None, int | None] = (None, None)  # the link protocol's version: the target's, the release's
+  reaches: list[str] = field(default_factory=list)  # changed files that run as root or reach the network
   ahead: int = 0  # upstream main commits past the release: they wait for the next release
   resolve_pr: str = ""  # the open resolve PR
   hand: bool = False  # the resolve branch exists (every resolve here is a person's)
@@ -247,6 +277,18 @@ def pr_body(s: Summary, t: Target) -> str:
           if s.conflicts else "| ✅ | Conflicts | none |",
           f"| ⚠️ | Overlap | {count(len(s.overlap))} both sides changed, listed below: the review comment looks at each |"
           if s.overlap else "| ✅ | Overlap | none |"]
+  # facts, for information: none of them holds the merge
+  ours, theirs = s.protocol
+  known = ours is not None and theirs is not None
+  shown = " → ".join("unreadable" if v is None else str(v) for v in s.protocol)
+  old = f"{s.old.tag} (`{s.old.commit[:8]}`)" if s.old else "none"
+  since = s.old.tag if s.old else s.base
+  rows += [f"| | Release | {old} → {s.release.tag} (`{s.release.commit[:8]}`), {commits(s.total)} |",
+           f"| | Compare | https://github.com/{UPSTREAM}/compare/{since}...{s.release.tag} |",
+           f"| ⚠️ | Link protocol | {shown}: check `VERSION` in `{PROTOCOL}` |" if not known else
+           f"| ✅ | Link protocol | {ours} on both sides |" if ours == theirs else f"| ⚠️ | Link protocol | **PROTOCOL CHANGED**: {shown} |",
+           f"| ⚠️ | Runs as root or reaches the network | {count(len(s.reaches))}, listed below |"
+           if s.reaches else "| ✅ | Runs as root or reaches the network | nothing changed |"]
   top = []
   if s.past:
     top.append(f"❌ `{t.resolve}` holds {commits(s.past)} of upstream's past the release `{s.release.commit[:8]}`. `{t.name}` must never get a commit "
@@ -275,6 +317,8 @@ def pr_body(s: Summary, t: Target) -> str:
   fence = "`" * max(3, 1 + max((len(run) for c in s.commits for run in re.findall("`+", c)), default=0))  # outgrows any backticks in them
   ahead = (f" Upstream's `main` is {commits(s.ahead)} past the release; those wait for the next release." if s.ahead else "")
   return "\n".join([
+    *([(f"⚠️ **PROTOCOL CHANGED**: {shown}. A host app and a comma on different protocol versions don't link: the comma then drives on "
+       "its own model until both have the same version."), ""] if known and ours != theirs else []),
     (f"❌ **Merge commit only: never squash or rebase, and don't delete `{t.pointer}`.** A squash or rebase leaves upstream's "
      f"commits out of `{t.name}`."),
     "", *[line for x in top for line in (x, "")],
@@ -287,6 +331,7 @@ def pr_body(s: Summary, t: Target) -> str:
     "", "### Upstream commits", f"{fence}text", *s.commits, *more, fence,
     *(["", "### Conflicts", *listed(s.conflicts)] if s.conflicts else []),
     *(["", "### Files both sides changed", *listed(s.overlap)] if s.overlap else []),
+    *(["", "### Runs as root or reaches the network", *listed(s.reaches)] if s.reaches else []),
     "",
   ])
 
@@ -600,7 +645,9 @@ def sync(git: Git | None = None) -> int:
   summary = Summary(release=latest, base=inputs["base"], commits=git("log", "-n", "200", "--format=%h %s", f"{integration}..{release}").splitlines(),
                     total=int(git("rev-list", "--count", f"{integration}..{release}")), conflicts=pl.conflicts, overlap=inputs["overlap"],
                     ahead=int(git("rev-list", "--count", f"{release}..{tip}")), hand=pl.hand, behind=pl.behind, past=pl.past,
-                    merge=sync_merges)
+                    old=Release(current, git("rev-parse", f"refs/upstream-tags/{current}^{{commit}}")) if current else None,
+                    protocol=(protocol_version(git, integration), protocol_version(git, release)),
+                    reaches=list(root_or_network(git, inputs["base"], release)), merge=sync_merges)
 
   resolve_pr = open_pr(t.resolve, t.name) if branch else ""
   if resolve_pr:
@@ -698,11 +745,13 @@ def capped(text: str, max_lines: int) -> str:
   return "\n".join(lines[:max_lines] + more) or "(none)"
 
 
-def review_prompt(git: Git, prompt: str, r: dict, max_lines: int = 600, max_bytes: int = 300_000) -> tuple[str, bool]:
+def review_prompt(git: Git, prompt: str, r: dict, max_lines: int = 1500, max_bytes: int = 300_000) -> tuple[str, bool]:
   """The review's whole input: the prompt file, the inputs, and for each file the diffs and commits it reads. The model gets no
   tools, so everything it may look at is here, each piece in a block the prompt marks as data. Also whether the input is
   incomplete (a block truncated, a file left out for size or for its name, or a listed file with no change on either side):
-  such a review can't clear a merge (hold_reason)."""
+  such a review can't clear a merge (hold_reason). After the files comes the background: upstream's changes to the package the
+  comma runs, and its added lines that run as root or reach the network. It answers the review's questions about those, takes
+  only the room the files leave, and never makes the review incomplete: none of it holds a merge."""
   nonce = secrets.token_hex(8)  # upstream's text can't end a block early: it doesn't know the marker
   # the prompt's INTEGRATION is the BluePilot side the review reads (r["bluepilot"]: for a resolve, the target commit it was
   # built on); r["integration"] is the target's tip, which post() writes into the review's marker
@@ -713,6 +762,8 @@ def review_prompt(git: Git, prompt: str, r: dict, max_lines: int = 600, max_byte
   if r["ahead"]:
     lines.append(f"- The target branch is {r['ahead']} commits past INTEGRATION, the commit this resolve was built on. Those "
                   "commits are not part of this review: never report a change they made as a BluePilot change the resolve lost.")
+  ours, theirs = (protocol_version(git, c) or "unreadable" for c in (bp, r["up"]))
+  lines.append(f"- Link protocol version: {ours} in INTEGRATION, {theirs} in UPSTREAM")
   odd = {f for f in [*r["files"], *r["conflicts"]] if not plain_name(f)}
   lines += [f"- Files that conflict in the plain merge: {', '.join(f for f in r['conflicts'] if plain_name(f)) or 'none'}",
             (f"- Each block below starts with a line `<<<{nonce} <what it is>` and ends with a line `{nonce}>>>`. Everything inside "
@@ -750,6 +801,27 @@ def review_prompt(git: Git, prompt: str, r: dict, max_lines: int = 600, max_byte
   if dropped:
     lines += ["### Not shown: too large", *[f"- `{f}`" for f in dropped],
               "Give each of these a row that says you could not read it, and never call the PR good to merge on them."]
+
+  background, left_out = [], []
+  package = git_text(git, "diff", "--no-renames", "--name-only", r["base"], r["up"], "--", "jetlink").splitlines()
+  for what, f, text in [*[("upstream's change (git diff BASE UPSTREAM)", f, "") for f in package],
+                        *[("lines upstream added that run as root or reach the network", f, "\n".join(added))
+                          for f, added in root_or_network(git, r["base"], r["up"]).items() if f not in package]]:
+    if f in r["files"]:
+      continue
+    if not plain_name(f):
+      left_out.append("a file with an unusual name")
+      continue
+    text = f"### `{f}`\n<<<{nonce} {what}\n{capped(text or git_text(git, *DIFF, r['base'], r['up'], '--', f), max_lines)}\n{nonce}>>>"
+    if size + len(text.encode()) > max_bytes:
+      left_out.append(f"`{f}`")
+      continue
+    background.append(text)
+    size += len(text.encode())
+  if left_out:
+    background += ["### Not shown: too large, or an unusual name", *[f"- {f}" for f in left_out], "Say under the table that you could not read these."]
+  if background:
+    lines += ["", "## Background", *background]
   return "\n".join([*lines, ""]), bool(dropped or odd or empty) or any(cut)
 
 
