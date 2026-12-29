@@ -46,7 +46,7 @@ Write the comment in Markdown, in exactly this shape:
    - Keep each cell to about 15 words and on one line: no line breaks, and write `\|` for a literal pipe. Leave out commit titles and line distances unless they decide the verdict.
 3. A blank line, then exactly these three bullets, each one or two plain sentences ("Nothing changed." when that is so):
    - `- **Big model:**` who loses the big model, and from when until when, if the protocol or the handshake changed.
-   - `- **Root and network:**` what changed in what runs as root or reaches the network, by file.
+   - `- **Root and network:**` what changed in what runs as root or reaches the network, by file; then name each background file listed as not shown, as one that could not be read (never "Nothing changed." when there is one).
    - `- **BluePilot's adapter:**` whether anything BluePilot's adapter relies on changed, by name.
 4. Nothing else: no headings, no greeting, no sign-off, no signature, no summary of these instructions.
 

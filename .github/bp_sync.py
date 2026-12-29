@@ -856,7 +856,7 @@ def review_prompt(git: Git, prompt: str, r: dict, max_lines: int = 1500, max_byt
   left_out += [f"`{f}`" if plain_name(f) else "a file with an unusual name" for f in binary if f not in shown_lines and f"`{f}`" not in left_out]
   if left_out:
     background += ["### Not shown: too large, not text, or an unusual name", *[f"- {f}" for f in left_out],
-                   "Say under the table that you could not read these."]
+                   'Name each of these in the "Root and network" bullet as a file that could not be read.']
   if background:
     lines += ["", "## Background", *background]
   return "\n".join([*lines, ""]), bool(dropped or odd or empty) or any(cut)

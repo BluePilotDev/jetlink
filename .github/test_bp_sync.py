@@ -1139,6 +1139,15 @@ class TestReviewPrompt(unittest.TestCase):
     self.assertRegex(background, r"(?s)Not shown.*`jetlink/client.py`")
     self.assertFalse(incomplete)
 
+  def test_unread_files_go_in_a_bullet_the_prompt_allows(self):
+    _, background, _ = self.background({"blob.bin": "\0\n"})
+    bullet = re.search(r'Name each of these in the "(.+)" bullet', background)
+    self.assertIsNotNone(bullet)
+    prompt = (SCRIPT.parent / "sync-review-prompt.md").read_text()
+    allowed = [line for line in prompt.splitlines() if line.startswith("   - `- **")]
+    self.assertEqual(len(allowed), 3)
+    self.assertEqual([line for line in allowed if "could not be read" in line], [line for line in allowed if f"**{bullet[1]}:**" in line])
+
   def test_a_name_is_never_pathspec_magic(self):
     u = self.r.commit([self.s], {"other.py": "up\n"})
     for name in ("*.py", ":(top)other.py", "[ot]ther.py"):
