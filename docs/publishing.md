@@ -240,3 +240,4 @@ alone; its notes list what changed on the comma since the last release too.
 Releasing: [release steps](#publish-a-release). A version bump in
 `jetlink/__init__.py` means running `JetlinkKit/Scripts/make_pins.py` again;
 each release attaches the Linux server tarballs the installer downloads.
+
