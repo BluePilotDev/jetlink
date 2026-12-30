@@ -328,7 +328,9 @@ final class Session: @unchecked Sendable {
     host.loaded?.staging.newClient()
     // frame ids start over with the client: an earlier one's parts are not this one's
     host.loaded?.staging.arriving.clear()
-    host.lastSeenAt = ProcessInfo.processInfo.systemUptime
+    let now = ProcessInfo.processInfo.systemUptime
+    host.loaded?.quiet?.hello(idle: now - host.lastSeenAt)
+    host.lastSeenAt = now
     host.lock.unlock()
     log.info("hello from \(self.who) (seq \(message.seq))")
     return hello
@@ -623,8 +625,10 @@ final class Session: @unchecked Sendable {
     }
 
     let replied = status == .ok || status == .notFinite
+    let totalUs = microseconds(since: started)
+    loaded.quiet?.served(totalUs: totalUs)
     return InferReply(
-      frameID: frameID, status: status, gpuUs: loaded.engine.lastGpuUs, queueUs: queueUs, totalUs: microseconds(since: started),
+      frameID: frameID, status: status, gpuUs: loaded.engine.lastGpuUs, queueUs: queueUs, totalUs: totalUs,
       outputCount: replied ? count : 0, hidden: replied && !flags.contains(.wantHidden) ? layout.hidden : nil,
       wantsState: flags.contains(.wantState), ran: true, failure: failure)
   }
@@ -645,7 +649,8 @@ final class Session: @unchecked Sendable {
 
   /// The comma says why it stops using the link, and what it measured over
   /// it: the whole frame as modeld waited on it, which this end never sees.
-  /// Logged next to this session's own numbers; nothing is sent back.
+  /// Logged next to this session's own numbers; nothing is sent back. One that
+  /// was behind ends Quiet Mode's part in the drive.
   private func onLeave(_ message: Message) {
     let d = JSONLine.decode(message.payload) ?? [:]
     let reason: String
@@ -676,6 +681,11 @@ final class Session: @unchecked Sendable {
     }
     log.warning(line)
     if let summary { log.info("this session served \(summary)") }
+    if d["reason"] as? String == LeaveReason.behind.rawValue {
+      host.lock.lock()
+      host.loaded?.quiet?.handedBack()
+      host.lock.unlock()
+    }
   }
 
   private func onState(_ message: Message) throws {

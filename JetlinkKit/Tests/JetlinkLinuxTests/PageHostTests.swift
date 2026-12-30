@@ -210,6 +210,22 @@
       #expect(throws: PageSystemError.self) { try none.host.apply(["gpu_max": "full"]) }
     }
 
+    @Test("Quiet Mode: only from an installer that takes it")
+    func quiet() throws {
+      let modes = #"JETLINK_POWER_MODES=15W\ 25W\ MAXN_SUPER"#
+      let installed = Installed(conf: modes + "\nJETLINK_QUIET=on\nJETLINK_DEFAULTS=quiet=off\n")
+      let info = installed.host.info()
+      #expect((info["settings"] as? [String: String])?["quiet"] == "on")
+      #expect((info["defaults"] as? [String: String])?["quiet"] == "off")
+      try installed.host.apply(["quiet": "off"])
+      #expect(installed.commands.ran.all.last?.suffix(2) == ["--set", "quiet=off"])
+      #expect(throws: PageSystemError.self) { try installed.host.apply(["quiet": "1"]) }
+      // an older installer would refuse the whole run for an answer it does not know
+      let older = Installed(conf: modes)
+      #expect((older.host.info()["settings"] as? [String: String])?["quiet"] == nil)
+      #expect(throws: PageSystemError.self) { try older.host.apply(["quiet": "on"]) }
+    }
+
     @Test("Settings become one installer run, as its own unit, its output beside it")
     func apply() throws {
       let installed = Installed()
@@ -364,6 +380,11 @@
       let started = Date()
       let slow = commands.run(["/bin/sh", "-c", "sleep 30"], timeout: 0.3)
       #expect(slow.status == -1 && Date().timeIntervalSince(started) < 3)
+      // one that closes its output and runs on is cut off too
+      let silent = Date()
+      #expect(commands.run(["/bin/sh", "-c", "exec >/dev/null 2>&1; sleep 30"], timeout: 0.3).status == -1)
+      #expect(Date().timeIntervalSince(silent) < 3)
+      #expect(commands.run(["/bin/sh", "-c", "exec >/dev/null 2>&1; sleep 0.1; exit 4"], timeout: 5).status == 4)
       #expect(commands.run(["/nonexistent/thing"], timeout: 1).status == 127)
     }
   }
