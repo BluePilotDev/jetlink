@@ -1,4 +1,15 @@
 <!-- Each release: a "Jetlink vX.Y.Z" heading underlined with =, newest first. A release that changes the fork contract ends with a **Forks** group (docs/publishing.md). -->
+Jetlink v0.12.1
+===============
+**Windows**
+* Fixed the comma often not connecting. Plug it in before or after you open Jetlink, both work now.
+* No more stopping and starting the server to get a connection.
+* **Benchmark:** See if your PC is fast enough before you drive, no comma needed.
+* **Start with the PC:** Jetlink can run before anyone signs in. Choose it in the installer.
+* Starting with the PC is not tested with a real graphics card and comma yet, let me know how it goes.
+* Status shows slow frames.
+* Still new with a comma, so try it parked first and let me know how it runs.
+
 Jetlink v0.12.0
 ===============
 **Windows support!**
